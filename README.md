@@ -6,16 +6,22 @@
 # NS Scout firmware
 
 Firmware that turns an inexpensive ESP32 board into an **NS Scout**: a passive
-Wi-Fi and Bluetooth LE survey sensor for the Network Survey iPhone app.
+Wi-Fi and Bluetooth LE survey sensor for the Network Survey apps on iPhone
+and Android.
 
 iOS has no API for scanning Wi-Fi, and it hides the real addresses of
-Bluetooth devices. So the Scout does the listening: it hears 802.11 frames and
-BLE advertisements, summarizes them, and sends the summaries to the phone over
-Bluetooth LE. The phone adds location and does everything else: storage, CSV
+Bluetooth devices. Android limits how often apps can scan Wi-Fi, and its Wi-Fi
+API reports neither Wi-Fi clients nor raw frames. So the Scout does the
+listening: it hears 802.11 frames and BLE advertisements, summarizes them, and
+sends the summaries to the phone over Bluetooth LE. The phone adds location and does everything else: storage, CSV
 and pcapng files, MQTT and gRPC streaming, and upload to NS Analytics.
 
-The iPhone app lives in its own repository:
-[network-survey-ios](https://github.com/christianrowlands/network-survey-ios).
+The apps live in their own repositories:
+[network-survey-ios](https://github.com/christianrowlands/network-survey-ios)
+for iPhone and
+[android-network-survey](https://github.com/christianrowlands/android-network-survey)
+for Android. On Android the Scout takes over Wi-Fi from the phone while it is
+in use, and Bluetooth and location still come from the phone.
 
 ## Receive only
 
@@ -66,16 +72,18 @@ flash also deletes the board's Bluetooth pairings.
 
 **Build it yourself.** See below.
 
-After the first install, the iPhone app updates the Scout over Bluetooth.
+After the first install, the app (iPhone or Android) updates the Scout over
+Bluetooth.
 
 ## Pairing with the app
 
 A new Scout has no pairings, so it is ready to pair: its LED blinks fast (cyan,
-or yellow on the XIAO). In the app, open Survey > Scouts, find the Scout under
-Nearby (it shows as `NS-XXXX`) and tap Connect. When iOS asks, tap Pair. To pair
-a Scout that already has a phone, hold its BOOT button (B on the XIAO) for about
-3 seconds until the LED blinks fast, then pair. LED colors,
-button actions and the pairing rules are in
+or yellow on the XIAO). On iPhone, open Survey > Scouts, find the Scout under
+Nearby (it shows as `NS-XXXX`) and tap Connect. When iOS asks, tap Pair. On
+Android, open More > Hardware > NS Scout, tap Add a Scout, then tap Pair next to the Scout
+and again when Android asks. To pair a Scout that already has a phone, hold
+its BOOT button (B on the XIAO) for about 3 seconds until the LED blinks fast,
+then pair. LED colors, button actions and the pairing rules are in
 [`firmware/README.md`](firmware/README.md#led-and-button).
 
 ## Building

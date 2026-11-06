@@ -57,7 +57,7 @@ you tested on and how.
 ## Changing the board protocol
 
 `proto/ns_board.proto` is the source of truth for the protocol between board
-and app, and the iOS app keeps a copy of it.
+and app, and the iOS and Android apps keep a copy of it.
 
 1. Change `proto/ns_board.proto`. Prefer additive changes (new fields,
    messages, enum values or commands), which need only a minor version
@@ -69,7 +69,9 @@ and app, and the iOS app keeps a copy of it.
 4. Update [`docs/protocol.md`](docs/protocol.md), including section 11
    (versioning) when the version changes.
 5. Open a matching change in the iOS app repository (its
-   `scripts/sync-proto.sh` copies the proto and fixtures).
+   `scripts/sync-proto.sh` copies the proto and fixtures) and in the Android
+   app repository (copy the proto to `networksurvey/src/main/proto/` and the
+   fixtures to `networksurvey/src/scoutFixtures/scout-fixtures/`).
 
 The GATT table must not change within a protocol major version, because the
 board never sends Service Changed.

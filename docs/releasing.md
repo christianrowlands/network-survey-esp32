@@ -39,7 +39,8 @@ Three GitHub Actions workflows live in `.github/workflows/`:
    `scripts/keys/release-signing-key.pub` (one line of base64; lines starting
    with `#` are comments). The release workflow verifies its own output
    against this file and stops before publishing if the secret does not match.
-   The iOS app must embed the same public key to accept official updates.
+   The iOS and Android apps must embed the same public key to accept official
+   updates.
 4. **Pages.** In Settings > Pages, set the source to "GitHub Actions" and the
    custom domain to `install.networksurvey.app`, then tick Enforce HTTPS once
    the certificate is issued. In Settings > Environments > `github-pages`,

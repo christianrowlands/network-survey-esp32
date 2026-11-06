@@ -3,7 +3,8 @@
 ## Supported versions
 
 Only the latest firmware release is supported. Fixes go into the next release,
-and the iPhone app offers it as an update over Bluetooth. Older releases are
+and the Network Survey app (iPhone and Android) offers it as an update over
+Bluetooth. Older releases are
 not patched.
 
 ## Reporting a vulnerability
@@ -25,7 +26,7 @@ What to expect:
 - A fix in the next available release, and credit in the release notes if
   you want it.
 
-Problems in the iPhone app go to the app repository's security policy.
+Problems in the iPhone or Android app go to that app's repository.
 
 ## Security model
 
@@ -47,11 +48,11 @@ in; keep pairing windows short and in places you trust. The full rules are in
 - Official releases are signed with an Ed25519 key. The private key is held
   only as a CI secret and never stored in a repository.
 - Each release has a signed manifest and a signature for every image
-  ([`docs/release-manifest.md`](docs/release-manifest.md)). The iPhone app
-  verifies both against the public keys built into it before it sends an
-  image to the board. It refuses a release below the `min_version` of any
-  release it has verified, and warns before installing when it has seen a
-  newer release.
+  ([`docs/release-manifest.md`](docs/release-manifest.md)). The Network Survey
+  apps for iPhone and Android verify both against the public keys built into
+  them before they send an image to the board. They refuse a release below the
+  `min_version` of any release they have verified, and warn before installing
+  when they have seen a newer release.
 - The board checks the image's SHA-256 and header, which guards against
   corruption in transfer, but it does not check signatures. A phone that is
   paired with the board can therefore install any firmware, including an

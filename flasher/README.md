@@ -2,8 +2,8 @@
 
 A static page, served at <https://install.networksurvey.app/>, that turns an
 ESP32 board into an NS Scout from the browser. It uses Web Serial, so it needs
-Chrome or Edge on a computer. Later updates go over Bluetooth from the iOS app,
-not through this page.
+Chrome or Edge on a computer. Later updates go over Bluetooth from the Network
+Survey app on iPhone or Android, not through this page.
 
 ## The flow
 

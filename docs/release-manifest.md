@@ -70,7 +70,8 @@ Unknown fields are ignored, so later releases can add some within format 1.
    verified, and whether it has verified a higher `version` before (then it
    warns that the release host may be out of date and asks before installing).
 4. That an image exists for the board's `board_model` and `chip`. Boards with
-   `BOARD_MODEL_OTHER` have no official image and use "Install from file".
+   `BOARD_MODEL_OTHER` have no official image and use "Install from file" (iPhone
+   app only).
 5. After download: size, SHA-256, the image signature, and that the image
    header names the board's chip and the manifest's `version`.
 6. That `version` is newer than the board's firmware. The same or an older

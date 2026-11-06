@@ -177,6 +177,6 @@ Any ESP32-C5, C6, S3 or C3 board can run the firmware:
 
 A custom board reports the model "Custom board" (`BOARD_MODEL_OTHER`). The app
 cannot offer official updates for it, because a release has no image for an
-unknown model, so update it with "Install firmware from file" in the app or
-reflash it over USB. To add a board to the supported list, see "Adding a
+unknown model, so update it with "Install firmware from file" in the iPhone app
+or reflash it over USB. The Android app has no install from file. To add a board to the supported list, see "Adding a
 board" in `docs/releasing.md` and `flasher/README.md`.

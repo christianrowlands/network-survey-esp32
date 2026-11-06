@@ -328,7 +328,7 @@ typedef PB_BYTES_ARRAY_T(32) ns_board_v1_ApObservation_extended_supported_rates_
 typedef struct _ns_board_v1_ApObservation {
     uint64_t board_time_ms; /* Time of the last frame. */
     uint32_t channel; /* Primary channel (DS Parameter Set or HT Operation, else the receive channel). */
-    uint32_t frequency_mhz; /* Centre frequency of the primary channel. */
+    uint32_t frequency_mhz; /* Center frequency of the primary channel. */
     ns_board_v1_Band band;
     pb_byte_t bssid[6];
     ns_board_v1_ApObservation_ssid_t ssid; /* Raw SSID octets, up to 32. Not necessarily UTF-8. */

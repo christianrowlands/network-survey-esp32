@@ -31,3 +31,6 @@ make -C test/host/proto_roundtrip fixtures   # rewrite after a deliberate change
 The iOS app keeps a copy of `ns_board.proto` and of these fixtures, and its
 tests decode the fixtures with SwiftProtobuf. After changing the proto, run the
 app repository's `scripts/sync-proto.sh` to update its copy and generated code.
+The Android app keeps its copy in `networksurvey/src/main/proto/ns_board.proto`
+and the fixtures in `networksurvey/src/scoutFixtures/scout-fixtures/`; copy
+both by hand and rerun its Scout unit tests.

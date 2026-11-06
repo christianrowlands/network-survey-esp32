@@ -18,3 +18,4 @@ dist/
 *.cap
 *.log
 test/host/build/
+.idea/

@@ -32,6 +32,9 @@ syntax = "proto3";
 package ns.board.v1;
 
 option swift_prefix = "NSB";
+option java_package = "com.craxiom.networksurvey.board.v1";
+option java_multiple_files = true;
+option java_outer_classname = "NsBoardProto";
 
 // The protocol version this file defines. Firmware and the app read these
 // numbers from generated code. This enum is never sent on the wire.
@@ -365,7 +368,7 @@ message Record {
 message ApObservation {
   uint64 board_time_ms = 1;      // Time of the last frame.
   uint32 channel = 2;            // Primary channel (DS Parameter Set or HT Operation, else the receive channel).
-  uint32 frequency_mhz = 3;      // Centre frequency of the primary channel.
+  uint32 frequency_mhz = 3;      // Center frequency of the primary channel.
   Band band = 4;
   bytes bssid = 5;
   bytes ssid = 6;                // Raw SSID octets, up to 32. Not necessarily UTF-8.

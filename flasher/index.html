@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NS Scout Installer</title>
-  <meta name="description" content="Install the NS Scout software on an ESP32 board from your browser, then pair it with Network Survey on iPhone.">
+  <meta name="description" content="Install the NS Scout software on an ESP32 board from your browser, then pair it with Network Survey on iPhone or Android.">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <link rel="icon" href="img/ns-icon.svg" type="image/svg+xml">
@@ -38,7 +38,7 @@
     <section class="hero" aria-labelledby="hero-title">
       <h1 id="hero-title">Set up your NS Scout</h1>
       <p class="lead">Install the Scout software once from this computer. After that, Network Survey
-        on your iPhone keeps it up to date over Bluetooth.</p>
+        on your iPhone or Android phone keeps it up to date over Bluetooth.</p>
     </section>
 
     <ol class="rail" id="rail" aria-label="Setup steps">
@@ -146,14 +146,16 @@
           <p id="name-missing-text"></p>
           <button type="button" class="btn secondary" id="reread">Read the name again</button>
         </div>
-        <h3>Pair it with your iPhone</h3>
+        <h3>Pair it with your phone</h3>
         <ol class="pair-steps">
           <li>Keep the Scout powered, from this computer or a USB power bank. When its light
             <span class="led-dot" id="led-dot" aria-hidden="true"></span> blinks
             <span id="led-colour">cyan</span> quickly, it is ready to pair.</li>
-          <li>Open Network Survey on your iPhone and tap <b>Scouts</b> on the Survey screen.</li>
-          <li>Find <b id="pair-name">your Scout</b> under Nearby and tap <b>Connect</b> next to
-            it, then tap <b>Pair</b> when iOS asks.</li>
+          <li>On iPhone: open Network Survey and tap <b>Scouts</b> on the Survey screen. Find
+            <b id="pair-name">your Scout</b> under Nearby and tap <b>Connect</b> next to it.</li>
+          <li>On Android: open Network Survey, go to <b>More &gt; Hardware &gt; NS Scout</b> and tap
+            <b>Add a Scout</b>. Tap <b>Pair</b> next to your Scout.</li>
+          <li>Tap <b>Pair</b> when your phone asks.</li>
         </ol>
         <p class="hint">From now on the app installs updates over Bluetooth, so this Scout will not
           need this page again.</p>

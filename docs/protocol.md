@@ -32,6 +32,7 @@ Key words: "must", "should" and "may" have their usual specification meaning.
 12. [Size limits](#12-size-limits)
 13. [How the app maps records to NS Messaging](#13-how-the-app-maps-records-to-ns-messaging)
 14. [Examples](#14-examples)
+15. [Android hosts](#15-android-hosts)
 
 ## 1. Advertising
 
@@ -84,7 +85,7 @@ All UUIDs share one random base. Only the second 16-bit group changes.
 Characteristic Configuration Descriptor (CCCD) writes unless the link is
 encrypted with keys from a stored bond. Reject with Insufficient Encryption
 (`0x0F`) or Insufficient Authentication (`0x05`) on an unencrypted link, which
-makes iOS start pairing, and with Insufficient Authorization (`0x08`) when the
+makes iOS start pairing (an Android host starts pairing itself, section 15), and with Insufficient Authorization (`0x08`) when the
 link is encrypted but the peer is not bonded. Never send notifications or indications on a link that does not
 meet this rule.
 
@@ -98,12 +99,14 @@ MTU of 185 or more. The usable notification payload is `ATT_MTU - 3` bytes.
 
 The board also exposes the standard Generic Attribute service (with Service
 Changed) and the Device Information service. The app does not depend on them.
+The phone's own GATT server can also send the board a Service Changed
+indication; section 15 describes how the board's answer affects Android.
 
 ## 3. Pairing and security
 
 **Pairing method:** LE Secure Connections, Just Works (IO capability
 NoInputNoOutput), bonding on, distributing encryption and identity keys in
-both directions. iOS shows its system "Pair" prompt.
+both directions. iOS and Android show their system "Pair" prompt.
 
 **Pairing mode:** a board accepts a new pairing only while it is pairable.
 Otherwise it rejects pairing requests with SMP Pairing Failed (reason 0x07
@@ -138,7 +141,7 @@ that reconnects re-encrypts with its stored keys and needs no pairing mode.
 `ForgetBonds`), iOS still holds its half of the bond, and reconnecting fails
 with `CBError.peerRemovedPairingInformation` (code 14). The app should tell the
 user to remove the board in Settings > Bluetooth (Forget This Device) and pair
-again.
+again. Android reports a stale bond differently (section 15).
 
 **Threat model in short:**
 
@@ -486,7 +489,7 @@ BSSID.
 
 **Common conventions.** MAC addresses are 6 bytes in transmission order. RSSI,
 noise floor and TX power are dBm. Channel numbers are 1 to 14 for 2.4 GHz and
-32 to 177 for 5 GHz. `frequency_mhz` is the centre frequency of the 20 MHz
+32 to 177 for 5 GHz. `frequency_mhz` is the center frequency of the 20 MHz
 primary channel.
 
 ### ApObservation
@@ -710,7 +713,7 @@ switches to it.
 
    | # | Field | Type | Meaning |
    |---|---|---|---|
-   | 1 | `max_chunk_size` | uint32 | Most image bytes per OTA write. Normally `ATT_MTU - 3 - 4`. |
+   | 1 | `max_chunk_size` | uint32 | Most image bytes per OTA write. Normally `ATT_MTU - 3 - 4`. Android refuses a write (offset plus chunk) longer than 512 bytes, so an Android host caps the chunk at `min(ATT_MTU - 3, 512) - 4` (section 15). |
    | 2 | `window_bytes` | uint32 | Most image bytes the phone may send beyond the last acknowledged offset. |
    | 3 | `start_offset` | uint32 | Where to start. Non-zero when the board still holds part of the same image (same size and SHA-256) from an interrupted transfer since it booted. |
 
@@ -773,7 +776,7 @@ switches to it.
    reads the whole image back to check it); wait up to 30 seconds.
 
 5. **Confirm.** The new image starts unconfirmed. Its self-test passes when
-   capture and link are initialised, the sniffer task is running and the BLE
+   capture and link are initialized, the sniffer task is running and the BLE
    host is up. The image is confirmed by whichever comes first: a compatible
    `Hello` while the self-test passes, or the self-test after 60 seconds of
    uptime. The self-test path keeps a working image when the board is power
@@ -948,3 +951,111 @@ offset       image bytes
 The firmware repository has one encoded example of every record type and of
 the main control messages in `test/fixtures/proto/`, produced by the nanopb
 host test in `test/host/proto_roundtrip/`.
+
+## 15. Android hosts
+
+Network Survey for Android follows sections 1 to 14. This section lists what
+an Android host has to do differently from an iPhone, found while building and
+testing it. Other Android hosts should do the same.
+
+**Connection order.** Android allows one GATT operation at a time, so wait for
+each callback before starting the next.
+
+1. `connectGatt` over LE (`TRANSPORT_LE`) with `autoConnect` false, allowing
+   the 1M and 2M PHYs.
+2. Wait about 1 second, then `requestMtu(517)` before any other request of your
+   own. Android stays at MTU 23 until asked, and the board never sends Records
+   below an MTU of 185. The wait is explained under "Service Changed and the
+   MTU" below.
+3. `requestConnectionPriority(CONNECTION_PRIORITY_HIGH)`.
+4. `discoverServices`, then read Info (no pairing needed) and check
+   `protocol_major`.
+5. Bond. When the user started a pairing, call `createBond()` explicitly
+   instead of leaving pairing to the first encrypted access, so Android's
+   prompt appears at a known step. Reconnects never call it: without a bond on
+   the phone they fail rather than prompt.
+6. Subscribe to Control indications (allow up to 60 seconds, since encryption
+   or the pairing prompt may come first), then Status and Records, and go on
+   with step 4 of section 5. Network Survey subscribes to Raw only while raw
+   frames are wanted and to OTA only during a firmware update.
+
+**Write size.** ATT limits an attribute value to 512 bytes. Android's
+`BluetoothGatt.writeCharacteristic` throws `IllegalArgumentException` for a
+longer value whatever the MTU, so at MTU 517 one write carries at most 512
+bytes, not `ATT_MTU - 3` (514). Cap every write at `min(ATT_MTU - 3, 512)`.
+For OTA that leaves 508 image bytes after the 4-byte offset. Firmware 0.1.0
+answers `OtaBeginResult.max_chunk_size` 510 at MTU 517
+(`firmware/components/ota/ota.c`), so an Android host must use the smaller of
+the two values. The board side is tracked in
+[`android-host-issues.md`](android-host-issues.md).
+
+**Bond state broadcasts.** `BluetoothDevice.ACTION_BOND_STATE_CHANGED` comes
+from the Bluetooth stack under its own uid, so a receiver registered with
+`RECEIVER_NOT_EXPORTED` never gets it, and a refused pairing then looks like a
+hang. Register the receiver exported. It is a protected broadcast, so only the
+system can send it. `BluetoothAdapter.ACTION_STATE_CHANGED` (Bluetooth on and
+off) behaves the same way.
+
+**Stale bonds.** When the board no longer has this phone's bond (BOOT held
+after power-up, `ForgetBonds`, a full flash, or another phone pairing in its
+place) but the phone still holds its half, Android does not pair again on its
+own. Network Survey for Android treats any of these as a stale bond:
+
+- an operation failing with Insufficient Authentication (`0x05`), Insufficient
+  Authorization (`0x08`), Insufficient Encryption (`0x0F`) or `GATT_AUTH_FAIL`
+  (`0x89`) while the phone is bonded;
+- three connection attempts in a row ending in a disconnect with HCI reason
+  Authentication Failure (`0x05`), PIN or Key Missing (`0x06`) or MIC Failure
+  (`0x3D`) while the phone is bonded. Any other result resets the count, because
+  one such disconnect can be transient. Android reports these as status `5` in
+  `onConnectionStateChange`, about 100 ms after connecting;
+- the bond state falling to none while the link is up.
+
+An advertisement is not proof: it is unauthenticated, so the paired board
+advertising without the "has at least one bond" flag (section 1) only changes
+how the pairing sheet lists it.
+
+An app cannot remove a bond: `BluetoothDevice.removeBond()` is a hidden API.
+Ask the user to forget the board in Android's Bluetooth settings, then pair
+again while the board is pairable (section 3).
+
+**Firmware updates.** Network Survey for Android installs signed releases only:
+it has no install from file, so unsigned images and images for other board models
+go over USB. The transfer runs in a `dataSync` foreground service with a partial
+wake lock, so it survives the app leaving the screen.
+
+**Service Changed and the MTU.** Seen with an HCI snoop log on an Android 16
+phone and firmware 0.1.0:
+
+- When the phone's own GATT database changes (for example, a system service
+  removes and adds its GATT services when Bluetooth restarts), Android marks
+  every bonded LE device and sends it a Service Changed indication on its next
+  connection, whether or not the device subscribed.
+- Firmware 0.1.0 is built without a NimBLE GATT client
+  (`CONFIG_BT_NIMBLE_ROLE_CENTRAL=n` in `firmware/sdkconfig.defaults`, and
+  `CONFIG_BT_NIMBLE_GATT_CLIENT` depends on it), and NimBLE handles an incoming
+  indication only in its client. The board answers the indication with an ATT
+  Error Response (request opcode `0x1D`, Request Not Supported) instead of a
+  Handle Value Confirmation.
+- Android takes any Error Response as the answer to its outstanding request.
+  When that is the app's MTU request, the request fails, the board's real MTU
+  Response is ignored when it arrives, and Android does not send another MTU
+  request on that connection. The board then uses MTU 517 while the phone
+  stays at 23, so the 55-byte Info read fails (status 133).
+- Android stops sending the indication only after a confirmation, or once a
+  link has stayed up for 30 seconds. A failed attempt lasts well under a
+  second, so every reconnect fails the same way until Bluetooth restarts on
+  the phone.
+
+Network Survey for Android works around it: it waits about 1 second after
+connecting before the MTU request, so the board's Error Response lands on a
+request Android makes on its own at connect, where it is harmless. If the MTU
+request still gets an error answer, it keeps the link up for 31 seconds so
+Android clears its flag, then fails the attempt. After an attempt that reached
+the board it waits at least 5 seconds before the next one, because Android
+keeps a closed link up for about 4 seconds and a quick retry reuses it. The
+board side is tracked in [`android-host-issues.md`](android-host-issues.md).
+
+**Not used on Android.** Network Survey for Android uses one board at a time.
+Bluetooth and location come from the phone, so it never sets
+`Configure.ble` and ignores `BleObservation` and `GpsFix` records.
