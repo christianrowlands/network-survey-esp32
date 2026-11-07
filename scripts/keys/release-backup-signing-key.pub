@@ -1,0 +1,5 @@
+# Backup Ed25519 firmware signing public key (raw 32 bytes, base64).
+# Unused until the release key is lost or replaced (docs/releasing.md). Its
+# private half is kept offline and off every repository. The iOS and Android
+# apps trust this key alongside the release key.
+9Nf7h0z9KjJzQaIZ1GnO9n2ohErJqFwRYDTSzWu7r/c=

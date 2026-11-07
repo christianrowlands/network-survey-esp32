@@ -41,6 +41,14 @@ Three GitHub Actions workflows live in `.github/workflows/`:
    against this file and stops before publishing if the secret does not match.
    The iOS and Android apps must embed the same public key to accept official
    updates.
+
+   **Backup key.** The apps also trust `scripts/keys/release-backup-signing-key.pub`,
+   whose private half is kept offline, so a lost release key doesn't strand
+   installed apps. To switch to it, set the `NS_FIRMWARE_SIGNING_KEY` secret to
+   the backup's private value and copy the backup's public value into
+   `release-signing-key.pub`. After a leak, also remove the old key from both
+   apps, since they trust it until they update. A new backup key only reaches
+   people through an app update.
 4. **Pages.** In Settings > Pages, set the source to "GitHub Actions" and the
    custom domain to `install.networksurvey.app`, then tick Enforce HTTPS once
    the certificate is issued. In Settings > Environments > `github-pages`,

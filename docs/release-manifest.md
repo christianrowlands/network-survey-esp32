@@ -121,7 +121,9 @@ output folder is emptied of earlier images, signatures and manifests first.
 Public key files hold the raw 32-byte key in base64; lines starting with `#`
 are comments. `scripts/keys/dev-signing-key.pub` is a development key for
 local testing only. Release firmware is signed with a separate key that is
-never stored in the repository.
+never stored in the repository. The apps also trust a backup key,
+`scripts/keys/release-backup-signing-key.pub`, for when that key is lost or
+replaced (`docs/releasing.md`).
 
 Secure boot (the chip verifying signatures itself) is not used yet; it is a
 possible future option for sold units.
