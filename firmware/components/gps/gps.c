@@ -28,6 +28,10 @@ static nmea_line_t s_line;
 static nmea_merge_t s_merge;
 static uint64_t s_last_fix_ms;
 static bool s_has_fix;
+// Last GGA satellite count, and when it came (32-bit ms so other tasks read
+// whole words; differences survive the wrap).
+static volatile uint8_t s_sats;
+static volatile uint32_t s_sats_ms;
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
@@ -85,6 +89,10 @@ static void gps_task(void *arg)
             nmea_sentence_t s;
             if (nmea_parse(s_line.buf, &s) == NMEA_INVALID) {
                 continue;
+            }
+            if (s.type == NMEA_GGA) {
+                s_sats = s.satellites > UINT8_MAX ? UINT8_MAX : (uint8_t)s.satellites;
+                s_sats_ms = (uint32_t)now;
             }
             if (!present) {
                 present = true;
@@ -165,6 +173,12 @@ ns_board_v1_GpsState gps_state(void)
     return s_state;
 }
 
+uint8_t gps_satellites(void)
+{
+    uint32_t age = (uint32_t)now_ms() - s_sats_ms;
+    return s_state != ns_board_v1_GpsState_GPS_STATE_NOT_PRESENT && age <= FIX_STALE_MS ? s_sats : 0;
+}
+
 #else  // no GPS in the board config
 
 esp_err_t gps_init(const gps_sink_t *sink)
@@ -182,6 +196,11 @@ void gps_set_active(bool active)
 ns_board_v1_GpsState gps_state(void)
 {
     return ns_board_v1_GpsState_GPS_STATE_NOT_PRESENT;
+}
+
+uint8_t gps_satellites(void)
+{
+    return 0;
 }
 
 #endif

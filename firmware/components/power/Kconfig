@@ -1,0 +1,74 @@
+menu "NS Scout power"
+
+    config NS_POWER_OFF
+        bool "Soft-off with the second button"
+        depends on SOC_PM_SUPPORT_EXT1_WAKEUP && NS_BOARD_NEXT_BUTTON_GPIO >= 0 && NS_BOARD_NEXT_BUTTON_GPIO < SOC_RTCIO_PIN_COUNT
+        default y if NS_BOARD_LILYGO_TDISPLAY_C5
+        help
+            Hold the second button (NS_BOARD_NEXT_BUTTON_GPIO) to turn the
+            board off into deep sleep and hold it again to turn it on. The
+            button must be an RTC (LP) GPIO that can wake the chip (ESP32-C5:
+            GPIO0 to GPIO6) with an external pull-up: the internal pulls are
+            off during sleep. T-Display C5: IO0 (GPIO0, 10 kOhm pull-up).
+
+    if NS_POWER_OFF
+        config NS_POWER_ON_HOLD_MS
+            int "Hold to turn on (ms)"
+            range 300 5000
+            default 1500
+            help
+                Measured from the wake. A shorter press (a bump in a pocket)
+                puts the board straight back to sleep before the radios or the
+                screen start. The screen copy says "2 s", which leaves margin
+                for boot time.
+
+        config NS_POWER_OFF_HOLD_MS
+            int "Hold to turn off (ms)"
+            range 1000 10000
+            default 3000
+            help
+                Counted only for a hold that starts on a lit screen.
+
+        config NS_AUTO_OFF_MIN
+            int "Turn off after this many minutes with no phone (0: never)"
+            range 0 1440
+            default 30
+            help
+                Only on battery, with no BLE connection, no survey, no pairing
+                window, no update and no button press. A warning shows for the
+                last 60 s; any button cancels it.
+
+        config NS_AUTO_OFF_HOLD_MIN
+            int "Stay on this many minutes for records a phone has not collected"
+            range 0 1440
+            default 120
+            help
+                After a survey stops (the phone's Stop, or no phone was
+                connected: the orphan policy, docs/protocol.md section 5),
+                the board keeps the records the phone has not
+                acknowledged. While it holds them it stays on and advertising, with no capture, so the
+                phone can collect them, for up to this long from the stop.
+                Then, or once nothing is held, the automatic off above
+                applies. Only for phones that use acked delivery. The
+                critical battery cut-off does not wait.
+
+        config NS_POWER_CRITICAL_PERCENT
+            int "Turn off at or below this battery percentage"
+            range 0 50
+            default 5
+            help
+                On battery, two reads in a row at or below this charge, or
+                below 3.40 V, flush the records and turn off. 5% leaves about
+                55 mAh, enough for weeks of soft-off drain before the cell is
+                deeply discharged.
+    endif
+
+    config NS_BOARD_BATTERY_MAH
+        int "Battery capacity (mAh) for the time left"
+        range 100 20000
+        default 1100
+        help
+            Time left = charge percent / 100 x this / the 5 minute average
+            drain. T-Display C5 kits ship with an 1100 mAh cell.
+
+endmenu

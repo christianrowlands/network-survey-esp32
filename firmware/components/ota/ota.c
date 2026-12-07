@@ -369,6 +369,18 @@ static void on_abort(uint16_t conn, const ns_board_v1_ControlRequest *req, ns_bo
     xSemaphoreGive(s_lock);
 }
 
+bool ota_progress(uint32_t *done, uint32_t *total)
+{
+    // Read without s_lock, which OtaBegin holds through the slot erase. Each
+    // field is one aligned word; a mixed pair only skews one screen update.
+    if (!s_sm.active) {
+        return false;
+    }
+    *done = s_sm.next_offset;
+    *total = s_sm.image_size;
+    return true;
+}
+
 esp_err_t ota_init(ota_active_cb_t on_active)
 {
     ota_confirm_init();

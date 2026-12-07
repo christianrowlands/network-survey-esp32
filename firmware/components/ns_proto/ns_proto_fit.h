@@ -14,9 +14,11 @@ extern "C" {
 #endif
 
 // Framing around one Record sent alone in a Records notification: sequence (2),
-// RecordBatch length varint (2), time_synced (2), records tag (1) and Record
-// length varint (2).
-#define NS_PROTO_RECORD_FRAME_OVERHEAD 9
+// RecordBatch length varint (2), time_synced (2), first_rseq (6), backlog (2),
+// records tag (1) and Record length varint (2). first_rseq and backlog are
+// only sent with acked delivery (protocol 1.1), but records are sized before
+// the board knows which connection sends them, so they are always reserved.
+#define NS_PROTO_RECORD_FRAME_OVERHEAD 17
 
 // Largest encoded Record that fits alone in one Records notification.
 size_t ns_proto_max_record_size(uint16_t att_mtu);

@@ -42,6 +42,7 @@ Use the Scout only where you are allowed to survey.
 |---|---|---|---|
 | Espressif ESP32-C5-DevKitC-1 | ESP32-C5 | 2.4 and 5 GHz | Tested on hardware |
 | Seeed Studio XIAO ESP32-C5 | ESP32-C5 | 2.4 and 5 GHz | Builds; pins from vendor docs, not yet tested on hardware |
+| LILYGO T-Display C5 | ESP32-C5 | 2.4 and 5 GHz | Builds; status screen, heartbeat and soft-off written, hardware checks in progress |
 | Espressif ESP32-C6-DevKitC-1 | ESP32-C6 | 2.4 GHz | Builds; pins from vendor docs, not yet tested on hardware |
 | Espressif ESP32-S3-DevKitC-1 | ESP32-S3 | 2.4 GHz | Builds; pins from vendor docs, not yet tested on hardware |
 | Espressif ESP32-C3-DevKitM-1 | ESP32-C3 | 2.4 GHz | Builds; pins from vendor docs, not yet tested on hardware |
@@ -79,7 +80,7 @@ Bluetooth.
 
 A new Scout has no pairings, so it is ready to pair: its LED blinks fast (cyan,
 or yellow on the XIAO). On iPhone, open Survey > Scouts, find the Scout under
-Nearby (it shows as `NS-XXXX`) and tap Connect. When iOS asks, tap Pair. On
+Scouts in range (it shows as `NS-XXXX`) and tap it. When iOS asks, tap Pair. On
 Android, open More > Hardware > NS Scout, tap Add a Scout, then tap Pair next to the Scout
 and again when Android asks. To pair a Scout that already has a phone, hold
 its BOOT button (B on the XIAO) for about 3 seconds until the LED blinks fast,

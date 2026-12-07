@@ -65,6 +65,15 @@ bool channel_planner_next(channel_planner_t *p, cp_hop_t *hop);
 // Records how many APs one dwell on channel saw (weights later dwells).
 void channel_planner_report(channel_planner_t *p, uint8_t channel, uint32_t ap_count);
 
+// A fixed small index for every channel the board can receive, so a set of
+// channels fits in a uint64_t bit mask (the screen's hop strip): 0 to 12 for
+// 2.4 GHz channels 1 to 13, then 13 to 40 for the 5 GHz primaries 36 to 177
+// in ascending order. -1 for any other channel.
+#define CP_INDEX_24_COUNT 13
+#define CP_INDEX_5_COUNT 28
+#define CP_INDEX_COUNT (CP_INDEX_24_COUNT + CP_INDEX_5_COUNT)
+int channel_planner_index(uint32_t channel);
+
 #ifdef __cplusplus
 }
 #endif

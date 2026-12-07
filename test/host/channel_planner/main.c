@@ -245,6 +245,32 @@ static void test_weighting(void)
     CHECK_EQ(hop.dwell_ms, 250);
 }
 
+static void test_index(void)
+{
+    CHECK_EQ(CP_INDEX_COUNT, 41);
+    CHECK_EQ(channel_planner_index(1), 0);
+    CHECK_EQ(channel_planner_index(13), 12);
+    CHECK_EQ(channel_planner_index(14), -1);
+    CHECK_EQ(channel_planner_index(0), -1);
+    CHECK_EQ(channel_planner_index(36), 13);
+    CHECK_EQ(channel_planner_index(64), 20);
+    CHECK_EQ(channel_planner_index(100), 21);
+    CHECK_EQ(channel_planner_index(149), 33);
+    CHECK_EQ(channel_planner_index(177), 40);
+    CHECK_EQ(channel_planner_index(38), -1);
+    // Every supported channel has a distinct index.
+    uint64_t seen = 0;
+    for (uint32_t ch = 0; ch < 200; ch++) {
+        int i = channel_planner_index(ch);
+        CHECK_EQ(i >= 0, channel_planner_supported(ch, true));
+        if (i >= 0) {
+            CHECK(!(seen & (1ULL << i)));
+            seen |= 1ULL << i;
+        }
+    }
+    CHECK_EQ(seen, (1ULL << CP_INDEX_COUNT) - 1);
+}
+
 int main(void)
 {
     test_defaults();
@@ -253,6 +279,7 @@ int main(void)
     test_fixed_and_ble();
     test_dwell_limits();
     test_weighting();
+    test_index();
     if (s_failures) {
         printf("channel_planner: %d of %d checks FAILED\n", s_failures, s_checks);
         return 1;

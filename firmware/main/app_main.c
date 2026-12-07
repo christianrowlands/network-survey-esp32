@@ -2,6 +2,7 @@
 
 #include "ble_sniffer.h"
 #include "board.h"
+#include "display.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -12,6 +13,7 @@
 #include "nvs_flash.h"
 #include "ota.h"
 #include "pairing_cmds.h"
+#include "power.h"
 #include "sniffer.h"
 #include "ui_io.h"
 
@@ -21,6 +23,7 @@ static void on_button(ui_button_event_t event, void *ctx)
 {
     (void)ctx;
     pairing_cmds_on_button(event);
+    display_on_button(event);
 }
 
 static void on_gatt(gatt_event_t event, uint16_t conn_handle, void *ctx)
@@ -47,6 +50,7 @@ static void on_gatt(gatt_event_t event, uint16_t conn_handle, void *ctx)
 static void on_record(const ns_board_v1_Record *rec, void *ctx)
 {
     (void)ctx;
+    display_on_record(rec);
     link_submit_record(rec);
 }
 
@@ -102,6 +106,7 @@ static esp_err_t survey_start(void)
     if (err != ESP_OK) {
         return err;  // nothing else started
     }
+    display_survey_started();
     ble_sniffer_start();
     gps_set_active(true);
     ui_io_led_set(UI_LED_SURVEYING, true);
@@ -175,11 +180,17 @@ static void init_nvs(void)
 
 void app_main(void)
 {
+    // After a wake from soft-off: a bump of the power button goes straight
+    // back to sleep here, before any radio or the screen draws current.
+    power_boot_check();
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "NS Scout %s on %s (%s)", app->version, board_model_name(), board_chip_name());
 
     init_nvs();
     ESP_ERROR_CHECK(ui_io_init(on_button, NULL));
+    // Wake a fuel gauge now (it may take 350 ms), not later in the link task.
+    board_battery_t battery;
+    (void)board_battery_read(&battery);
 
 #if CONFIG_NS_SNIFFER_DEBUG_AUTOSTART
     // Bring-up only (sniffer Kconfig): capture from boot and log per-dwell
@@ -215,4 +226,9 @@ void app_main(void)
         ESP_LOGE(TAG, "BLE sniffer: %s, GPS: %s", esp_err_to_name(ble), esp_err_to_name(gps));
     }
     ota_start_self_test(self_test);
+    // Optional too: a board without its screen still surveys.
+    esp_err_t screen = display_init();
+    if (screen != ESP_OK) {
+        ESP_LOGE(TAG, "screen: %s", esp_err_to_name(screen));
+    }
 }

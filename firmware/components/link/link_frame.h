@@ -76,9 +76,21 @@ typedef struct {
     size_t batch_len;  // encoded RecordBatch bytes so far, starting at buf + 4
     int count;
     bool time_synced;
+    uint32_t first_rseq;  // 0: not sent (protocol 1.0 batch)
+    bool backlog;
+    size_t rseq_len;  // bytes first_rseq and backlog add at the end
 } link_batch_t;
 
+// Bytes RecordBatch.first_rseq (tag and a 5-byte varint at most) and backlog
+// can take. Records are sized with this reserved on every connection
+// (protocol.md section 4, "Fitting records").
+#define LINK_BATCH_RSEQ_RESERVE 8
+
 void link_batch_init(link_batch_t *b, uint8_t *buf, size_t max_payload, uint16_t seq, bool time_synced);
+
+// Acked delivery: the batch carries first_rseq (never 0) and, for catch-up
+// records, backlog. Call before adding records.
+void link_batch_set_rseq(link_batch_t *b, uint32_t first_rseq, bool backlog);
 
 // Size the batch would add for a Record of len bytes.
 size_t link_batch_record_cost(size_t len);
@@ -93,7 +105,8 @@ bool link_batch_add(link_batch_t *b, const uint8_t *record, size_t len);
 // Writes the RecordBatch length and returns the frame length (0 if empty).
 size_t link_batch_finish(link_batch_t *b);
 
-// Largest Record that fits alone in a Records frame of max_payload bytes.
+// Largest Record that fits alone in a Records frame of max_payload bytes,
+// with LINK_BATCH_RSEQ_RESERVE kept for first_rseq and backlog.
 size_t link_batch_max_record(size_t max_payload);
 
 #ifdef __cplusplus

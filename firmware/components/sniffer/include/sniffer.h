@@ -70,6 +70,11 @@ esp_err_t sniffer_stop(void);
 // Channel the radio listens on, 0 when not capturing.
 uint32_t sniffer_current_channel(void);
 
+// The channels tuned since the last call, one bit per channel_planner_index
+// (bit 0 is channel 1), and clears them. A bit is set at every dwell, so a
+// fixed channel stays set. For the screen's hop strip.
+void sniffer_take_visited(uint64_t *mask);
+
 void sniffer_get_stats(sniffer_stats_t *out);
 
 // Bring-up aid (CONFIG_NS_SNIFFER_DEBUG_AUTOSTART): starts capture with a sink

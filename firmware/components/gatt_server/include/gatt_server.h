@@ -49,6 +49,13 @@ bool gatt_server_pairable(void);
 // Stored bonds.
 int gatt_server_bond_count(void);
 
+// True once the BLE host has synced and the bond count is loaded; before that
+// gatt_server_bond_count() reads 0 and gatt_server_pairable() true. Any task.
+bool gatt_server_ready(void);
+
+// Time left in the explicit pairing window, 0 when it is closed. Any task.
+uint32_t gatt_server_pairing_window_left_ms(void);
+
 // Rebuilds the advertising data (for example after the GPS was detected).
 // Callable from any task.
 void gatt_server_refresh_advertising(void);
@@ -73,6 +80,10 @@ typedef struct {
     void (*subscribed)(uint16_t conn, gatt_chr_t chr, bool enabled);
     void (*indicate_done)(uint16_t conn, gatt_chr_t chr, int status);
     int (*write)(uint16_t conn, gatt_chr_t chr, const uint8_t *data, uint16_t len);
+    // A connection parameter update finished (the phone's or one asked for
+    // with gatt_server_request_conn_params): status 0, or the error of a
+    // request the phone refused or the stack could not send. May be NULL.
+    void (*conn_updated)(uint16_t conn, int status);
 } gatt_link_hooks_t;
 
 // Set before gatt_server_init. hooks must stay valid.
@@ -91,8 +102,50 @@ uint16_t gatt_server_mtu(uint16_t conn);
 // NimBLE host task (safe from any task; does not read the bond store).
 bool gatt_server_link_bonded(uint16_t conn);
 
-// Free NimBLE transmit buffers (mbufs), for congestion control.
+// Free blocks in the NimBLE mbuf pool that notifications and indications are
+// built from (msys_1, the pool of the smallest blocks: a notification and its
+// ACL fragments chain blocks of the pool its first block came from), for
+// congestion control. Falls back to every msys pool if that pool cannot be
+// found. Any task.
 int gatt_server_tx_buffers_free(void);
+
+// Blocks in that pool. Any task.
+int gatt_server_tx_buffers_total(void);
+
+// Every NimBLE buffer is back in the pool: nothing queued is still waiting to
+// go out (for example a notification before a disconnect). Any task.
+bool gatt_server_tx_idle(void);
+
+// Link parameters of a connection, as the controller last reported them.
+typedef struct {
+    uint16_t itvl;       // connection interval, 1.25 ms units (0: unknown)
+    uint16_t latency;    // peripheral latency, in connection events
+    uint16_t timeout;    // supervision timeout, 10 ms units
+    uint8_t tx_phy;      // 1: 1M, 2: 2M, 3: coded
+    uint8_t rx_phy;
+    uint16_t tx_octets;  // LL data PDU payload the board may send (27 until DLE)
+} gatt_conn_params_t;
+
+// False when conn is not connected. Any task.
+bool gatt_server_conn_params(uint16_t conn, gatt_conn_params_t *out);
+
+// Asks the phone for new connection parameters (units as above). Returns at
+// once; the request goes out from the NimBLE host task and its outcome comes
+// back through the conn_updated hook. False while an earlier request is still
+// waiting to be sent. Any task.
+bool gatt_server_request_conn_params(uint16_t conn, uint16_t itvl_min, uint16_t itvl_max, uint16_t latency,
+                                     uint16_t timeout);
 
 // Terminates a connection.
 void gatt_server_disconnect(uint16_t conn);
+
+// RSSI of the first connected phone, in dBm; false when none is connected or
+// no read has come back yet. Any task, without waiting: it answers with the
+// last read and asks the host task for a new one, so call it every few
+// seconds.
+bool gatt_server_conn_rssi(int8_t *out_dbm);
+
+// Soft-off: stops advertising for good (until the next boot) and disconnects
+// every phone. Returns at once; the work runs in the NimBLE host task. Any
+// task.
+void gatt_server_shutdown(void);

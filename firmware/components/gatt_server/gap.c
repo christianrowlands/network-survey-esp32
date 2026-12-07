@@ -28,9 +28,6 @@ void ble_store_config_init(void);
 #define ADV_ITVL_MIN 244
 #define ADV_ITVL_MAX 338
 
-#define DLE_TX_OCTETS 251
-#define DLE_TX_TIME_US 2120
-
 uint8_t gatt_bt_address[6];
 char gatt_short_id[5];
 
@@ -86,7 +83,7 @@ static int set_adv_data(const struct ble_hs_adv_fields *fields, bool scan_rsp)
 static void advertise_now(struct ble_npl_event *ev)
 {
     (void)ev;
-    if (!s_synced) {
+    if (!s_synced || gap_conns_off()) {
         return;
     }
     gap_adv_stop();
@@ -173,21 +170,6 @@ void gatt_server_refresh_advertising(void)
     }
 }
 
-static void request_link_params(uint16_t conn)
-{
-    int rc = ble_gap_set_prefered_le_phy(conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK,
-                                         BLE_GAP_LE_PHY_CODED_ANY);
-    if (rc != 0) {
-        ESP_LOGW(TAG, "2M PHY request: rc=%d", rc);
-    }
-    rc = ble_gap_set_data_len(conn, DLE_TX_OCTETS, DLE_TX_TIME_US);
-    if (rc != 0) {
-        ESP_LOGW(TAG, "data length request: rc=%d", rc);
-    }
-    // ATT MTU: the preferred MTU (CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU) is
-    // offered when the phone, as GATT client, starts the exchange.
-}
-
 static void log_security(uint16_t conn)
 {
     struct ble_gap_conn_desc desc;
@@ -205,9 +187,10 @@ static void conn_seen(uint16_t conn, const char *event)
     if (!ct_seen(&s_conns, conn)) {
         return;
     }
+    gap_conns_publish(&s_conns);
     s_conn_count++;
     ESP_LOGI(TAG, "connected, handle %d (%d connected, at %s)", conn, s_conn_count, event);
-    request_link_params(conn);
+    gap_link_on_connect(conn);  // 2M PHY and data length requests, parameter log
     if (gatt_link_hooks != NULL) {
         gatt_link_hooks->connected(conn);
     }
@@ -234,6 +217,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             gap_advertise();  // never reported: nobody else knows it
             return 0;
         }
+        gap_conns_publish(&s_conns);
+        gap_link_on_disconnect(event->disconnect.conn.conn_handle);
         if (s_conn_count > 0) {
             s_conn_count--;
         }
@@ -295,8 +280,10 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_NOTIFY_TX:
         // Indications report twice: 0 when queued, then EDONE (confirmed),
-        // ETIMEOUT or another error. Notifications report their result to the
-        // caller of gatt_server_notify directly.
+        // ETIMEOUT or another error. For a notification NimBLE raises this
+        // inside ble_gatts_notify_custom, in the caller's task, as soon as the
+        // stack took it: it is not a transmit-complete signal (the link task
+        // already has the result from gatt_server_notify), so it is ignored.
         if (event->notify_tx.indication && event->notify_tx.status != 0 && gatt_link_hooks != NULL) {
             gatt_chr_t chr = gatt_chr_from_handle(event->notify_tx.attr_handle);
             if (chr != GATT_CHR_COUNT) {
@@ -310,17 +297,17 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
-        ESP_LOGI(TAG, "PHY tx=%d rx=%d (status %d)", event->phy_updated.tx_phy, event->phy_updated.rx_phy,
-                 event->phy_updated.status);
+        gap_link_on_phy(event->phy_updated.conn_handle, event->phy_updated.status, event->phy_updated.tx_phy,
+                        event->phy_updated.rx_phy);
         return 0;
 
     case BLE_GAP_EVENT_DATA_LEN_CHG:
-        ESP_LOGI(TAG, "data length tx=%d rx=%d", event->data_len_chg.max_tx_octets,
-                 event->data_len_chg.max_rx_octets);
+        gap_link_on_data_len(event->data_len_chg.conn_handle, event->data_len_chg.max_tx_octets,
+                             event->data_len_chg.max_rx_octets);
         return 0;
 
     case BLE_GAP_EVENT_CONN_UPDATE:
-        ESP_LOGI(TAG, "connection parameters updated (status %d)", event->conn_update.status);
+        gap_link_on_conn_update(event->conn_update.conn_handle, event->conn_update.status);
         return 0;
 
     default:
@@ -353,8 +340,7 @@ static void on_sync(void)
              gatt_bt_address[1], gatt_bt_address[2], gatt_bt_address[3], gatt_bt_address[4],
              gatt_bt_address[5], s_name);
 
-    ble_gap_set_prefered_default_le_phy(BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK);
-    ble_gap_write_sugg_def_data_len(DLE_TX_OCTETS, DLE_TX_TIME_US);
+    gap_link_on_sync();  // 2M PHY and 251-octet PDUs as defaults
 
     s_synced = true;
     pairing_on_sync();  // counts bonds and advertises
@@ -365,6 +351,8 @@ static void on_reset(int reason)
     s_synced = false;
     // The host forgets its connections without reporting their ends.
     ct_init(&s_conns);
+    gap_conns_publish(&s_conns);
+    gap_link_reset();
     s_conn_count = 0;
     pairing_on_reset();
     ESP_LOGW(TAG, "host reset, reason %d", reason);
@@ -391,6 +379,8 @@ esp_err_t gatt_server_init(gatt_event_cb_t cb, void *ctx)
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
     ble_npl_event_init(&s_adv_ev, advertise_now, NULL);
+    gap_conns_init();
+    gap_link_init();
     s_adv_ready = true;
 
     // LE Secure Connections, Just Works, bonding, encryption and identity keys

@@ -1,6 +1,7 @@
 // Link layer: the board side of docs/protocol.md sections 4 to 9. It frames
 // notifications (sequence numbers, packing to the MTU), buffers records in a
-// drop-oldest ring, answers Control commands and sends Status once a second.
+// drop-oldest ring (kept until acknowledged with acked delivery), answers
+// Control commands and sends Status once a second.
 // Capture code hands records to link_submit_record and never waits for BLE.
 #pragma once
 
@@ -42,7 +43,8 @@ esp_err_t link_init(const link_survey_ops_t *ops, link_status_hook_t status_hook
 // encoding and a copy); not for ISRs. board_time_ms in rec must be monotonic
 // milliseconds (link_mono_ms()); the sink converts it to Unix time once SetTime
 // has arrived, trims a copy to fit the MTU (ns_proto_fit_record), encodes it
-// and queues it. When the ring is full the oldest records are dropped.
+// and queues it. When the ring is full the oldest records are dropped (with
+// no phone under the protocol 1.1 orphan policy, this record instead).
 // Returns false if this record was dropped.
 bool link_submit_record(const ns_board_v1_Record *rec);
 
@@ -70,6 +72,38 @@ bool link_raw_wanted(void);
 void link_get_config(ns_board_v1_Configure *out);
 
 ns_board_v1_BoardState link_board_state(void);
+
+// Surveying with no bonded phone: time until the board stops (protocol.md
+// section 5), else 0. With acked delivery that is the sooner of the hard
+// limit and the location window; the board may also stop earlier when its
+// storage fills. Updated once a second. Any task.
+uint32_t link_orphan_left_ms(void);
+
+// A survey stopped (any stop reason), the last phone uses acked delivery, and
+// records it has not acknowledged are still stored: the board should stay on
+// and advertising so a phone can collect them (power_policy.h). Updated once
+// a second. Any task.
+bool link_records_held(void);
+
+// Fill of the record ring, 0 to 100: records waiting for the phone (with
+// acked delivery also those sent but not yet acknowledged). Any task (takes
+// the sink lock briefly).
+uint8_t link_buffered_percent(void);
+
+// link_mono_ms() when the phone last accepted a Records notification, 0 if
+// none since boot. Any task.
+uint64_t link_last_sent_ms(void);
+
+// Records sent to the phone since the current (or last) survey started. Any
+// task.
+uint32_t link_records_sent(void);
+
+// Soft-off (power component). The link task stops a survey and refuses Start,
+// Configure and an update from then on, sends the records still buffered to a
+// connected phone for up to flush_ms, then sends Status with BOARD_STATE_OFF.
+// Blocks the caller until that Status went out (or flush_ms + 1 s passed).
+// Returns true when no records were left behind. Not from the link task.
+bool link_shutdown(uint32_t flush_ms);
 
 // For the OTA module: enter or leave BOARD_STATE_OTA (stops surveying).
 void link_set_ota_active(bool active);

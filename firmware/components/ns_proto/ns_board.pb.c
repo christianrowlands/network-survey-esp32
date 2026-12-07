@@ -57,6 +57,9 @@ PB_BIND(ns_board_v1_OtaAbort, ns_board_v1_OtaAbort, AUTO)
 PB_BIND(ns_board_v1_Ping, ns_board_v1_Ping, AUTO)
 
 
+PB_BIND(ns_board_v1_AckRecords, ns_board_v1_AckRecords, AUTO)
+
+
 PB_BIND(ns_board_v1_PingResult, ns_board_v1_PingResult, AUTO)
 
 
@@ -88,6 +91,8 @@ PB_BIND(ns_board_v1_RawFrame, ns_board_v1_RawFrame, 2)
 
 
 PB_BIND(ns_board_v1_OtaAck, ns_board_v1_OtaAck, AUTO)
+
+
 
 
 

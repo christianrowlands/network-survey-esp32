@@ -19,6 +19,9 @@ menu "NS Scout"
         config NS_BOARD_XIAO_ESP32C5
             bool "Seeed Studio XIAO ESP32-C5"
             depends on IDF_TARGET_ESP32C5
+        config NS_BOARD_LILYGO_TDISPLAY_C5
+            bool "LILYGO T-Display C5"
+            depends on IDF_TARGET_ESP32C5
         config NS_BOARD_ESP32C6_DEVKITC1
             bool "Espressif ESP32-C6-DevKitC-1"
             depends on IDF_TARGET_ESP32C6
@@ -39,6 +42,7 @@ menu "NS Scout"
         default 4 if NS_BOARD_ESP32C6_DEVKITC1
         default 5 if NS_BOARD_ESP32S3_DEVKITC1
         default 6 if NS_BOARD_ESP32C3_DEVKITM1
+        default 7 if NS_BOARD_LILYGO_TDISPLAY_C5
         default 1
 
     config NS_BOARD_MODEL_NAME
@@ -48,20 +52,30 @@ menu "NS Scout"
         default "ESP32-C6-DevKitC-1" if NS_BOARD_ESP32C6_DEVKITC1
         default "ESP32-S3-DevKitC-1" if NS_BOARD_ESP32S3_DEVKITC1
         default "ESP32-C3-DevKitM-1" if NS_BOARD_ESP32C3_DEVKITM1
+        default "LILYGO T-Display C5" if NS_BOARD_LILYGO_TDISPLAY_C5
         default "Custom board"
 
     config NS_BOARD_BUTTON_GPIO
         int "BOOT button GPIO (active low, -1 for none)"
         range -1 48
-        default 28 if NS_BOARD_ESP32C5_DEVKITC1 || NS_BOARD_XIAO_ESP32C5
+        default 28 if NS_BOARD_ESP32C5_DEVKITC1 || NS_BOARD_XIAO_ESP32C5 || NS_BOARD_LILYGO_TDISPLAY_C5
         default 9 if NS_BOARD_ESP32C6_DEVKITC1 || NS_BOARD_ESP32C3_DEVKITM1
         default 0 if NS_BOARD_ESP32S3_DEVKITC1
         default -1
 
+    config NS_BOARD_NEXT_BUTTON_GPIO
+        int "Second button GPIO (active low, -1 for none)"
+        range -1 48
+        default 0 if NS_BOARD_LILYGO_TDISPLAY_C5
+        default -1
+        help
+            A second user button. On a board with a screen it wakes the screen
+            and moves to the next page. T-Display C5: the IO0 button.
+
     choice NS_BOARD_LED_TYPE
         prompt "Status LED type"
         default NS_BOARD_LED_GPIO if NS_BOARD_XIAO_ESP32C5
-        default NS_BOARD_LED_NONE if NS_BOARD_CUSTOM
+        default NS_BOARD_LED_NONE if NS_BOARD_CUSTOM || NS_BOARD_LILYGO_TDISPLAY_C5
         default NS_BOARD_LED_ADDRESSABLE
 
         config NS_BOARD_LED_NONE
@@ -111,9 +125,109 @@ menu "NS Scout"
         range 1 10
         default 2
 
+    config NS_BOARD_FUEL_GAUGE_AXP2602
+        bool "AXP2602 battery fuel gauge on I2C"
+        default y if NS_BOARD_LILYGO_TDISPLAY_C5
+        help
+            Battery voltage, charge, current and temperature from an X-Powers
+            AXP2602 at I2C address 0x62. Used instead of a battery ADC pin.
+
+    config NS_BOARD_I2C_SDA_GPIO
+        int "I2C SDA GPIO"
+        depends on NS_BOARD_FUEL_GAUGE_AXP2602
+        default 2
+
+    config NS_BOARD_I2C_SCL_GPIO
+        int "I2C SCL GPIO"
+        depends on NS_BOARD_FUEL_GAUGE_AXP2602
+        default 3
+
+    config NS_BOARD_HAS_DISPLAY
+        bool "ST7789 status screen"
+        default y if NS_BOARD_LILYGO_TDISPLAY_C5
+        help
+            A 170 x 320 ST7789 LCD on SPI, showing the Scout's state. The
+            screen is off most of the time; a button press or a pairing,
+            update or error event turns it on.
+
+    if NS_BOARD_HAS_DISPLAY
+        config NS_DISPLAY_MOSI_GPIO
+            int "LCD MOSI GPIO"
+            default 9
+        config NS_DISPLAY_SCLK_GPIO
+            int "LCD SCLK GPIO"
+            default 7
+        config NS_DISPLAY_CS_GPIO
+            int "LCD CS GPIO"
+            default 26
+        config NS_DISPLAY_DC_GPIO
+            int "LCD DC GPIO"
+            default 8
+        config NS_DISPLAY_RST_GPIO
+            int "LCD reset GPIO"
+            default 23
+        config NS_DISPLAY_BACKLIGHT_GPIO
+            int "Backlight enable GPIO (AW9364 EN, active high)"
+            default 25
+        config NS_DISPLAY_BRIGHTNESS
+            int "Backlight level (1 to 16)"
+            range 1 16
+            default 12
+            help
+                AW9364 current step. 16 is the brightest and draws the most.
+        config NS_DISPLAY_FLIP
+            bool "Rotate the screen 180 degrees"
+            default n
+            help
+                Off: portrait with the USB-C connector at the bottom.
+        config NS_DISPLAY_TIMEOUT_S
+            int "Seconds before the screen turns off"
+            range 5 600
+            default 20
+        config NS_DISPLAY_HEARTBEAT
+            bool "Heartbeat flash while the screen is dark on battery"
+            default y
+            help
+                A colored dot at the top of the screen lights for 100 ms every
+                few seconds, so you can tell the Scout is on and what it is
+                doing: green surveying, amber phone away (double), red error or
+                low battery, magenta updating, blue connected, white no phone.
+                Costs about 0.3 to 2 mA on average. Off: the screen stays fully
+                dark until a button press or an event.
+        config NS_DISPLAY_HEARTBEAT_BRIGHTNESS
+            int "Heartbeat backlight level (1 to 16)"
+            depends on NS_DISPLAY_HEARTBEAT
+            range 1 16
+            default 8
+        config NS_DISPLAY_HEARTBEAT_ACTIVE_S
+            int "Seconds between flashes while surveying, updating or in error"
+            depends on NS_DISPLAY_HEARTBEAT
+            range 1 60
+            default 5
+        config NS_DISPLAY_HEARTBEAT_IDLE_S
+            int "Seconds between flashes when idle"
+            depends on NS_DISPLAY_HEARTBEAT
+            range 1 120
+            default 10
+        config NS_DISPLAY_AMBIENT_BRIGHTNESS
+            int "Backlight level on USB power after the timeout (0 to 16)"
+            range 0 16
+            default 2
+            help
+                On external power the screen dims to this level instead of
+                going dark, and never flashes. 0 makes it go dark on USB too.
+        config NS_DISPLAY_LOG_CURRENT
+            bool "Log the average battery current every 60 s"
+            default n
+            help
+                For power measurements: logs the fuel gauge's 60 s average
+                current with the screen state and backlight level. The gauge
+                resolves 0.25 mA, so use an inline meter for anything finer.
+    endif
+
     choice NS_BOARD_GPS
         prompt "GPS receiver (UART NMEA)"
-        default NS_BOARD_GPS_AUTO if NS_BOARD_XIAO_ESP32C5
+        default NS_BOARD_GPS_AUTO if NS_BOARD_XIAO_ESP32C5 || NS_BOARD_LILYGO_TDISPLAY_C5
         default NS_BOARD_GPS_NONE
         help
             An optional GPS receiver sending NMEA GGA and RMC sentences, read
@@ -133,11 +247,12 @@ menu "NS Scout"
         int "GPIO that receives the GPS TX line (-1 for none)"
         depends on !NS_BOARD_GPS_NONE
         range -1 48
-        default 12 if NS_BOARD_XIAO_ESP32C5
+        default 12 if NS_BOARD_XIAO_ESP32C5 || NS_BOARD_LILYGO_TDISPLAY_C5
         default -1
         help
             XIAO ESP32-C5: D7 (GPIO12), the header's RX pin (not yet verified
-            with a GPS module on hardware).
+            with a GPS module on hardware). T-Display C5: RX0 (GPIO12) on the
+            Qwiic UART connector.
 
     config NS_BOARD_GPS_BAUD
         int "GPS baud rate"

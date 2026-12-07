@@ -73,6 +73,11 @@ static void hook_indicate_done(uint16_t conn, gatt_chr_t chr, int status)
     post(&(link_event_t){.type = LINK_EV_INDICATE_DONE, .conn = conn, .chr = (uint8_t)chr, .status = (int16_t)status});
 }
 
+static void hook_conn_updated(uint16_t conn, int status)
+{
+    post(&(link_event_t){.type = LINK_EV_CONN_UPDATE, .conn = conn, .status = (int16_t)status});
+}
+
 static int hook_write(uint16_t conn, gatt_chr_t chr, const uint8_t *data, uint16_t len)
 {
     if (chr == GATT_CHR_OTA) {
@@ -114,6 +119,7 @@ static const gatt_link_hooks_t s_hooks = {
     .subscribed = hook_subscribed,
     .indicate_done = hook_indicate_done,
     .write = hook_write,
+    .conn_updated = hook_conn_updated,
 };
 
 void link_set_ota_write_handler(link_ota_write_t handler)

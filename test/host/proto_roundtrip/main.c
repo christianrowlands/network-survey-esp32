@@ -417,6 +417,115 @@ static void test_board_messages(uint8_t *buf) {
     CHECK(ack_out.next_offset == 65536 && ack_out.status == ns_board_v1_OtaAckStatus_OTA_ACK_STATUS_OK);
 }
 
+// Protocol 1.1: acked, resumable Records (docs/protocol.md section 8). The
+// values match the worked example there, so the apps can check their stream
+// logic against the same numbers.
+static void test_acked_messages(uint8_t *buf) {
+    static const uint32_t STREAM = 0x5EED1234;
+
+    ns_board_v1_ControlRequest req = ns_board_v1_ControlRequest_init_zero, req_out;
+    req.request_id = 1;
+    req.which_command = ns_board_v1_ControlRequest_hello_tag;
+    req.command.hello.protocol_major = 1;
+    req.command.hello.protocol_minor = 1;
+    strcpy(req.command.hello.app_version, "1.1.0");
+    req.command.hello.records_ack = true;
+    req.command.hello.stream_id = STREAM;
+    req.command.hello.resume_from_rseq = 1001;
+    req.command.hello.location_window_s = 7200;
+    roundtrip("control_request_hello_acked", ns_board_v1_ControlRequest_fields, &req, &req_out, buf);
+    CHECK(req_out.which_command == ns_board_v1_ControlRequest_hello_tag);
+    CHECK(req_out.command.hello.records_ack && req_out.command.hello.stream_id == STREAM);
+    CHECK(req_out.command.hello.resume_from_rseq == 1001 && req_out.command.hello.location_window_s == 7200);
+
+    ns_board_v1_ControlResponse resp = ns_board_v1_ControlResponse_init_zero, resp_out;
+    resp.request_id = 1;
+    resp.result = ns_board_v1_ResultCode_RESULT_CODE_OK;
+    resp.which_payload = ns_board_v1_ControlResponse_hello_tag;
+    ns_board_v1_HelloResult *hr = &resp.payload.hello;
+    hr->protocol_major = 1;
+    hr->protocol_minor = 1;
+    hr->compatible = true;
+    strcpy(hr->firmware_version, "0.2.0");
+    hr->records_ack = true;
+    hr->stream_id = STREAM;
+    hr->resume_rseq = 1001;
+    hr->first_available_rseq = 950;
+    hr->next_rseq = 1400;
+    hr->orphan_max_s = 14400;
+    roundtrip("control_response_hello_acked", ns_board_v1_ControlResponse_fields, &resp, &resp_out, buf);
+    const ns_board_v1_HelloResult *h = &resp_out.payload.hello;
+    CHECK(h->records_ack && h->stream_id == STREAM && h->resume_rseq == 1001);
+    CHECK(h->first_available_rseq == 950 && h->next_rseq == 1400 && h->orphan_max_s == 14400);
+
+    req = (ns_board_v1_ControlRequest)ns_board_v1_ControlRequest_init_zero;
+    req.request_id = 0;  // AckRecords is never answered, so the id is not used
+    req.which_command = ns_board_v1_ControlRequest_ack_records_tag;
+    req.command.ack_records.stream_id = STREAM;
+    req.command.ack_records.through_rseq = 1012;
+    roundtrip("control_request_ack_records", ns_board_v1_ControlRequest_fields, &req, &req_out, buf);
+    CHECK(req_out.which_command == ns_board_v1_ControlRequest_ack_records_tag);
+    CHECK(req_out.command.ack_records.stream_id == STREAM && req_out.command.ack_records.through_rseq == 1012);
+
+    ns_board_v1_BoardStatus st = ns_board_v1_BoardStatus_init_zero, st_out;
+    st.board_time_ms = T0 + 20000;
+    st.time_synced = true;
+    st.state = ns_board_v1_BoardState_BOARD_STATE_SURVEYING;
+    st.role = ns_board_v1_Role_ROLE_AUTO;
+    st.current_channel = 6;
+    st.records_per_sec = 40;
+    st.ring_fill_percent = 9;
+    st.uptime_ms = 7200000;
+    st.free_heap_bytes = 180000;
+    st.min_free_heap_bytes = 150000;
+    st.bond_count = 1;
+    st.mtu = 517;
+    st.stream_id = STREAM;
+    st.first_available_rseq = 1013;
+    st.next_rseq = 1420;
+    st.backlog_bytes = 30720;
+    st.conn_interval_us = 15000;
+    st.stop_reason = ns_board_v1_StopReason_STOP_REASON_NONE;
+    st.dropped_records = 5;
+    st.dropped_unnumbered_records = 2;
+    roundtrip("board_status_acked", ns_board_v1_BoardStatus_fields, &st, &st_out, buf);
+    CHECK(st_out.stream_id == STREAM && st_out.first_available_rseq == 1013 && st_out.next_rseq == 1420);
+    CHECK(st_out.backlog_bytes == 30720 && st_out.conn_interval_us == 15000);
+    CHECK(st_out.dropped_records == 5 && st_out.dropped_unnumbered_records == 2);
+
+    // An idle board after an orphan stop.
+    st.state = ns_board_v1_BoardState_BOARD_STATE_IDLE;
+    st.current_channel = 0;
+    st.records_per_sec = 0;
+    st.stop_reason = ns_board_v1_StopReason_STOP_REASON_STORAGE_FULL;
+    roundtrip("board_status_storage_full", ns_board_v1_BoardStatus_fields, &st, &st_out, buf);
+    CHECK(st_out.stop_reason == ns_board_v1_StopReason_STOP_REASON_STORAGE_FULL);
+
+    // A backlog batch of two records, rseq 1001 and 1002.
+    static ns_board_v1_RecordBatch batch, out;
+    batch = (ns_board_v1_RecordBatch)ns_board_v1_RecordBatch_init_zero;
+    batch.time_synced = true;
+    batch.first_rseq = 1001;
+    batch.backlog = true;
+    batch.records_count = 2;
+    batch.records[0].which_kind = ns_board_v1_Record_ap_tag;
+    fill_ap(&batch.records[0].kind.ap);
+    batch.records[1].which_kind = ns_board_v1_Record_ble_tag;
+    fill_ble(&batch.records[1].kind.ble);
+    roundtrip("record_batch_backlog", ns_board_v1_RecordBatch_fields, &batch, &out, buf);
+    CHECK(out.first_rseq == 1001 && out.backlog && out.records_count == 2);
+
+    // A live batch of one record, rseq 1400.
+    batch = (ns_board_v1_RecordBatch)ns_board_v1_RecordBatch_init_zero;
+    batch.time_synced = true;
+    batch.first_rseq = 1400;
+    batch.records_count = 1;
+    batch.records[0].which_kind = ns_board_v1_Record_gps_tag;
+    fill_gps(&batch.records[0].kind.gps);
+    roundtrip("record_batch_live", ns_board_v1_RecordBatch_fields, &batch, &out, buf);
+    CHECK(out.first_rseq == 1400 && !out.backlog && out.records_count == 1);
+}
+
 // The largest ApObservation a board can produce: every list full, every
 // optional field present, every value at the top of its valid range.
 static void fill_max_ap(ns_board_v1_ApObservation *ap) {
@@ -461,8 +570,9 @@ static void fill_max_ap(ns_board_v1_ApObservation *ap) {
 
 // Records must fit one notification at the smallest supported MTU (185).
 static void test_fit(void) {
-    CHECK(ns_proto_max_record_size(185) == 173);
-    CHECK(ns_proto_max_record_size(517) == 505);
+    // 17 bytes of framing, first_rseq and backlog included (protocol 1.1).
+    CHECK(ns_proto_max_record_size(185) == 165);
+    CHECK(ns_proto_max_record_size(517) == 497);
     CHECK(ns_proto_max_record_size(12) == 0);
 
     static ns_board_v1_Record rec;
@@ -536,6 +646,7 @@ int main(int argc, char **argv) {
     printf("proto_roundtrip (%s)\n", write_mode ? "writing fixtures" : "checking fixtures");
     test_records(buf);
     test_board_messages(buf);
+    test_acked_messages(buf);
     test_fit();
 
     if (failures) {

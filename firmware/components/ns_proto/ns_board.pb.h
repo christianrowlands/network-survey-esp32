@@ -15,7 +15,7 @@
 typedef enum _ns_board_v1_ProtocolVersion {
     ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_UNSPECIFIED = 0,
     ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MAJOR = 1,
-    ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR = 0
+    ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR = 1
 } ns_board_v1_ProtocolVersion;
 
 /* What a board captures. Set by the phone in Configure. */
@@ -114,7 +114,8 @@ typedef enum _ns_board_v1_BoardModel {
     ns_board_v1_BoardModel_BOARD_MODEL_XIAO_ESP32_C5 = 3,
     ns_board_v1_BoardModel_BOARD_MODEL_ESP32_C6_GENERIC = 4,
     ns_board_v1_BoardModel_BOARD_MODEL_ESP32_S3_GENERIC = 5,
-    ns_board_v1_BoardModel_BOARD_MODEL_ESP32_C3_GENERIC = 6
+    ns_board_v1_BoardModel_BOARD_MODEL_ESP32_C3_GENERIC = 6,
+    ns_board_v1_BoardModel_BOARD_MODEL_LILYGO_T_DISPLAY_C5 = 7 /* ESP32-C5 board with a screen and a fuel gauge. */
 } ns_board_v1_BoardModel;
 
 typedef enum _ns_board_v1_Chip {
@@ -131,7 +132,12 @@ typedef enum _ns_board_v1_BoardState {
     ns_board_v1_BoardState_BOARD_STATE_IDLE = 1,
     ns_board_v1_BoardState_BOARD_STATE_SURVEYING = 2,
     ns_board_v1_BoardState_BOARD_STATE_OTA = 3,
-    ns_board_v1_BoardState_BOARD_STATE_ERROR = 4
+    ns_board_v1_BoardState_BOARD_STATE_ERROR = 4,
+    /* Sent once just before the board turns itself off (soft-off, from the power
+ button, no phone or an empty battery). The disconnect that follows is
+ expected: the app shows the Scout as turned off and skips orphan handling.
+ Older apps see an unknown value and then a disconnect, which is harmless. */
+    ns_board_v1_BoardState_BOARD_STATE_OFF = 5
 } ns_board_v1_BoardState;
 
 typedef enum _ns_board_v1_GpsState {
@@ -151,6 +157,17 @@ typedef enum _ns_board_v1_ResultCode {
     ns_board_v1_ResultCode_RESULT_CODE_OTA_VERIFY_FAILED = 7, /* OtaEnd: size or SHA-256 mismatch, or the image is invalid. */
     ns_board_v1_ResultCode_RESULT_CODE_BUSY = 8
 } ns_board_v1_ResultCode;
+
+/* Why the board's last survey ended (BoardStatus.stop_reason). Protocol 1.1. */
+typedef enum _ns_board_v1_StopReason {
+    ns_board_v1_StopReason_STOP_REASON_NONE = 0, /* Surveying, or no survey has ended since boot. */
+    ns_board_v1_StopReason_STOP_REASON_STOP = 1, /* The phone sent Stop. */
+    ns_board_v1_StopReason_STOP_REASON_OTA = 2, /* A firmware update began. */
+    ns_board_v1_StopReason_STOP_REASON_ORPHAN_TIMEOUT = 3, /* No phone for 5 minutes (the last phone gave no location window). */
+    ns_board_v1_StopReason_STOP_REASON_LOCATION_WINDOW = 4, /* No phone, and the oldest unacknowledged record reached the phone's location window. */
+    ns_board_v1_StopReason_STOP_REASON_STORAGE_FULL = 5, /* No phone, and the next record would have overwritten an unacknowledged one. */
+    ns_board_v1_StopReason_STOP_REASON_ORPHAN_LIMIT = 6 /* No phone for the board's hard limit (HelloResult.orphan_max_s). */
+} ns_board_v1_StopReason;
 
 typedef enum _ns_board_v1_OtaAckStatus {
     ns_board_v1_OtaAckStatus_OTA_ACK_STATUS_UNSPECIFIED = 0,
@@ -184,6 +201,11 @@ typedef struct _ns_board_v1_Hello {
     uint32_t protocol_major;
     uint32_t protocol_minor;
     char app_version[32];
+    /* Protocol 1.1, acked and resumable Records (docs/protocol.md section 8). */
+    bool records_ack; /* The phone acks Records with AckRecords. */
+    uint32_t stream_id; /* Record stream the phone last received from this board, 0 if none. */
+    uint32_t resume_from_rseq; /* First rseq the phone still needs from that stream. 0: everything stored. */
+    uint32_t location_window_s; /* Age of the oldest record the phone can still place. 0: unknown. */
 } ns_board_v1_Hello;
 
 typedef struct _ns_board_v1_HelloResult {
@@ -192,6 +214,13 @@ typedef struct _ns_board_v1_HelloResult {
     bool compatible;
     char firmware_version[32];
     bool ota_image_confirmed; /* First Hello since a firmware update: the new image is confirmed. */
+    /* Protocol 1.1. Fields 7 to 12 are set only when records_ack is true. */
+    bool records_ack; /* Acked Records are on for this connection. */
+    uint32_t stream_id; /* The board's current record stream. */
+    uint32_t resume_rseq; /* First rseq the board will send as backlog on this connection. */
+    uint32_t first_available_rseq; /* Oldest stored record. Lower rseqs of this stream are gone. */
+    uint32_t next_rseq; /* rseq the next record will get. */
+    uint32_t orphan_max_s; /* Longest the board surveys with no phone, whatever else allows. */
 } ns_board_v1_HelloResult;
 
 typedef struct _ns_board_v1_SetTime {
@@ -261,6 +290,14 @@ typedef struct _ns_board_v1_Ping {
     uint32_t nonce;
 } ns_board_v1_Ping;
 
+/* Protocol 1.1. The phone has received, or knows to be lost, every record of
+ stream_id with an rseq up to and including through_rseq. The board frees
+ them. Sent about once a second; the board never answers it. */
+typedef struct _ns_board_v1_AckRecords {
+    uint32_t stream_id;
+    uint32_t through_rseq;
+} ns_board_v1_AckRecords;
+
 typedef struct _ns_board_v1_ControlRequest {
     uint32_t request_id; /* Chosen by the phone, echoed in ControlResponse. */
     pb_size_t which_command;
@@ -276,6 +313,7 @@ typedef struct _ns_board_v1_ControlRequest {
         ns_board_v1_OtaEnd ota_end;
         ns_board_v1_OtaAbort ota_abort;
         ns_board_v1_Ping ping;
+        ns_board_v1_AckRecords ack_records; /* Protocol 1.1. Never answered (docs/protocol.md section 8). */
     } command;
 } ns_board_v1_ControlRequest;
 
@@ -319,6 +357,18 @@ typedef struct _ns_board_v1_BoardStatus {
     bool pairing_mode; /* Pairable: no bonds yet, or an explicit pairing window is open. */
     uint32_t bond_count;
     uint32_t mtu; /* Negotiated ATT MTU of this connection. */
+    /* Protocol 1.1. */
+    uint32_t stream_id; /* Current record stream (docs/protocol.md section 8). */
+    uint32_t first_available_rseq; /* Oldest stored record. Lower rseqs of this stream are gone. */
+    uint32_t next_rseq; /* rseq the next record will get. */
+    uint32_t backlog_bytes; /* Encoded bytes of stored records not yet sent on this connection. */
+    uint32_t conn_interval_us; /* Connection interval of this connection in microseconds. 0: unknown. */
+    ns_board_v1_StopReason stop_reason; /* Why the last survey ended. NONE while surveying. */
+    /* Records dropped before they got an rseq, since boot: they could not be
+ encoded or trimmed, or they would have overwritten unacknowledged records
+ during an orphan stop. A subset of dropped_records. With acked delivery the
+ phone adds its growth to the losses it counts from rseq gaps. */
+    uint32_t dropped_unnumbered_records;
 } ns_board_v1_BoardStatus;
 
 typedef PB_BYTES_ARRAY_T(32) ns_board_v1_ApObservation_ssid_t;
@@ -459,6 +509,10 @@ typedef struct _ns_board_v1_RecordBatch {
     bool time_synced; /* Time base of every board_time_ms in this batch. */
     pb_size_t records_count;
     ns_board_v1_Record records[12];
+    /* Protocol 1.1, only on connections with acked Records. The records have
+ consecutive rseqs starting at first_rseq (never 0). */
+    uint32_t first_rseq;
+    bool backlog; /* Stored before this connection's Hello (catch-up), not live. */
 } ns_board_v1_RecordBatch;
 
 typedef PB_BYTES_ARRAY_T(512) ns_board_v1_RawFrame_data_t;
@@ -491,9 +545,9 @@ extern "C" {
 #endif
 
 /* Helper constants for enums */
-#define _ns_board_v1_ProtocolVersion_MIN ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR
-#define _ns_board_v1_ProtocolVersion_MAX ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MAJOR
-#define _ns_board_v1_ProtocolVersion_ARRAYSIZE ((ns_board_v1_ProtocolVersion)(ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MAJOR+1))
+#define _ns_board_v1_ProtocolVersion_MIN ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_UNSPECIFIED
+#define _ns_board_v1_ProtocolVersion_MAX ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR
+#define _ns_board_v1_ProtocolVersion_ARRAYSIZE ((ns_board_v1_ProtocolVersion)(ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR+1))
 
 #define _ns_board_v1_Role_MIN ns_board_v1_Role_ROLE_AUTO
 #define _ns_board_v1_Role_MAX ns_board_v1_Role_ROLE_BLE_SNIFFER
@@ -532,16 +586,16 @@ extern "C" {
 #define _ns_board_v1_FramePhy_ARRAYSIZE ((ns_board_v1_FramePhy)(ns_board_v1_FramePhy_FRAME_PHY_HE+1))
 
 #define _ns_board_v1_BoardModel_MIN ns_board_v1_BoardModel_BOARD_MODEL_UNSPECIFIED
-#define _ns_board_v1_BoardModel_MAX ns_board_v1_BoardModel_BOARD_MODEL_ESP32_C3_GENERIC
-#define _ns_board_v1_BoardModel_ARRAYSIZE ((ns_board_v1_BoardModel)(ns_board_v1_BoardModel_BOARD_MODEL_ESP32_C3_GENERIC+1))
+#define _ns_board_v1_BoardModel_MAX ns_board_v1_BoardModel_BOARD_MODEL_LILYGO_T_DISPLAY_C5
+#define _ns_board_v1_BoardModel_ARRAYSIZE ((ns_board_v1_BoardModel)(ns_board_v1_BoardModel_BOARD_MODEL_LILYGO_T_DISPLAY_C5+1))
 
 #define _ns_board_v1_Chip_MIN ns_board_v1_Chip_CHIP_UNSPECIFIED
 #define _ns_board_v1_Chip_MAX ns_board_v1_Chip_CHIP_ESP32_C3
 #define _ns_board_v1_Chip_ARRAYSIZE ((ns_board_v1_Chip)(ns_board_v1_Chip_CHIP_ESP32_C3+1))
 
 #define _ns_board_v1_BoardState_MIN ns_board_v1_BoardState_BOARD_STATE_UNSPECIFIED
-#define _ns_board_v1_BoardState_MAX ns_board_v1_BoardState_BOARD_STATE_ERROR
-#define _ns_board_v1_BoardState_ARRAYSIZE ((ns_board_v1_BoardState)(ns_board_v1_BoardState_BOARD_STATE_ERROR+1))
+#define _ns_board_v1_BoardState_MAX ns_board_v1_BoardState_BOARD_STATE_OFF
+#define _ns_board_v1_BoardState_ARRAYSIZE ((ns_board_v1_BoardState)(ns_board_v1_BoardState_BOARD_STATE_OFF+1))
 
 #define _ns_board_v1_GpsState_MIN ns_board_v1_GpsState_GPS_STATE_NOT_PRESENT
 #define _ns_board_v1_GpsState_MAX ns_board_v1_GpsState_GPS_STATE_FIX
@@ -550,6 +604,10 @@ extern "C" {
 #define _ns_board_v1_ResultCode_MIN ns_board_v1_ResultCode_RESULT_CODE_UNSPECIFIED
 #define _ns_board_v1_ResultCode_MAX ns_board_v1_ResultCode_RESULT_CODE_BUSY
 #define _ns_board_v1_ResultCode_ARRAYSIZE ((ns_board_v1_ResultCode)(ns_board_v1_ResultCode_RESULT_CODE_BUSY+1))
+
+#define _ns_board_v1_StopReason_MIN ns_board_v1_StopReason_STOP_REASON_NONE
+#define _ns_board_v1_StopReason_MAX ns_board_v1_StopReason_STOP_REASON_ORPHAN_LIMIT
+#define _ns_board_v1_StopReason_ARRAYSIZE ((ns_board_v1_StopReason)(ns_board_v1_StopReason_STOP_REASON_ORPHAN_LIMIT+1))
 
 #define _ns_board_v1_OtaAckStatus_MIN ns_board_v1_OtaAckStatus_OTA_ACK_STATUS_UNSPECIFIED
 #define _ns_board_v1_OtaAckStatus_MAX ns_board_v1_OtaAckStatus_OTA_ACK_STATUS_OVERFLOW
@@ -579,9 +637,11 @@ extern "C" {
 
 
 
+
 #define ns_board_v1_BoardStatus_state_ENUMTYPE ns_board_v1_BoardState
 #define ns_board_v1_BoardStatus_role_ENUMTYPE ns_board_v1_Role
 #define ns_board_v1_BoardStatus_gps_state_ENUMTYPE ns_board_v1_GpsState
+#define ns_board_v1_BoardStatus_stop_reason_ENUMTYPE ns_board_v1_StopReason
 
 
 
@@ -607,8 +667,8 @@ extern "C" {
 #define ns_board_v1_BoardInfo_init_default       {0, 0, "", _ns_board_v1_BoardModel_MIN, _ns_board_v1_Chip_MIN, 0, {_ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN}, 0, "", 0, {0}, ""}
 #define ns_board_v1_ControlRequest_init_default  {0, 0, {ns_board_v1_Hello_init_default}}
 #define ns_board_v1_ControlResponse_init_default {0, _ns_board_v1_ResultCode_MIN, "", 0, {ns_board_v1_HelloResult_init_default}}
-#define ns_board_v1_Hello_init_default           {0, 0, ""}
-#define ns_board_v1_HelloResult_init_default     {0, 0, 0, "", 0}
+#define ns_board_v1_Hello_init_default           {0, 0, "", 0, 0, 0, 0}
+#define ns_board_v1_HelloResult_init_default     {0, 0, 0, "", 0, 0, 0, 0, 0, 0, 0}
 #define ns_board_v1_SetTime_init_default         {0}
 #define ns_board_v1_Configure_init_default       {0, 0, 0, 0, 0, _ns_board_v1_Role_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0}
 #define ns_board_v1_ConfigureResult_init_default {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, _ns_board_v1_Role_MIN, 0}
@@ -621,9 +681,10 @@ extern "C" {
 #define ns_board_v1_OtaEnd_init_default          {0}
 #define ns_board_v1_OtaAbort_init_default        {0}
 #define ns_board_v1_Ping_init_default            {0}
+#define ns_board_v1_AckRecords_init_default      {0, 0}
 #define ns_board_v1_PingResult_init_default      {0, 0, 0}
-#define ns_board_v1_BoardStatus_init_default     {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0}
-#define ns_board_v1_RecordBatch_init_default     {0, 0, {ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default}}
+#define ns_board_v1_BoardStatus_init_default     {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0}
+#define ns_board_v1_RecordBatch_init_default     {0, 0, {ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default}, 0, 0}
 #define ns_board_v1_Record_init_default          {0, {ns_board_v1_ApObservation_init_default}}
 #define ns_board_v1_ApObservation_init_default   {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, 0, false, 0, 0, 0, false, 0, 0, _ns_board_v1_SecurityType_MIN, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, _ns_board_v1_ChannelWidth_MIN, 0, 0, {0, {0}}, {0, {0}}, false, 0, false, 0, 0}
 #define ns_board_v1_ClientObservation_init_default {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, false, 0, 0, 0, 0}
@@ -635,8 +696,8 @@ extern "C" {
 #define ns_board_v1_BoardInfo_init_zero          {0, 0, "", _ns_board_v1_BoardModel_MIN, _ns_board_v1_Chip_MIN, 0, {_ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN, _ns_board_v1_Band_MIN}, 0, "", 0, {0}, ""}
 #define ns_board_v1_ControlRequest_init_zero     {0, 0, {ns_board_v1_Hello_init_zero}}
 #define ns_board_v1_ControlResponse_init_zero    {0, _ns_board_v1_ResultCode_MIN, "", 0, {ns_board_v1_HelloResult_init_zero}}
-#define ns_board_v1_Hello_init_zero              {0, 0, ""}
-#define ns_board_v1_HelloResult_init_zero        {0, 0, 0, "", 0}
+#define ns_board_v1_Hello_init_zero              {0, 0, "", 0, 0, 0, 0}
+#define ns_board_v1_HelloResult_init_zero        {0, 0, 0, "", 0, 0, 0, 0, 0, 0, 0}
 #define ns_board_v1_SetTime_init_zero            {0}
 #define ns_board_v1_Configure_init_zero          {0, 0, 0, 0, 0, _ns_board_v1_Role_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0}
 #define ns_board_v1_ConfigureResult_init_zero    {0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, _ns_board_v1_Role_MIN, 0}
@@ -649,9 +710,10 @@ extern "C" {
 #define ns_board_v1_OtaEnd_init_zero             {0}
 #define ns_board_v1_OtaAbort_init_zero           {0}
 #define ns_board_v1_Ping_init_zero               {0}
+#define ns_board_v1_AckRecords_init_zero         {0, 0}
 #define ns_board_v1_PingResult_init_zero         {0, 0, 0}
-#define ns_board_v1_BoardStatus_init_zero        {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0}
-#define ns_board_v1_RecordBatch_init_zero        {0, 0, {ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero}}
+#define ns_board_v1_BoardStatus_init_zero        {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0}
+#define ns_board_v1_RecordBatch_init_zero        {0, 0, {ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero}, 0, 0}
 #define ns_board_v1_Record_init_zero             {0, {ns_board_v1_ApObservation_init_zero}}
 #define ns_board_v1_ApObservation_init_zero      {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, 0, false, 0, 0, 0, false, 0, 0, _ns_board_v1_SecurityType_MIN, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, _ns_board_v1_ChannelWidth_MIN, 0, 0, {0, {0}}, {0, {0}}, false, 0, false, 0, 0}
 #define ns_board_v1_ClientObservation_init_zero  {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, false, 0, 0, 0, 0}
@@ -676,11 +738,21 @@ extern "C" {
 #define ns_board_v1_Hello_protocol_major_tag     1
 #define ns_board_v1_Hello_protocol_minor_tag     2
 #define ns_board_v1_Hello_app_version_tag        3
+#define ns_board_v1_Hello_records_ack_tag        4
+#define ns_board_v1_Hello_stream_id_tag          6
+#define ns_board_v1_Hello_resume_from_rseq_tag   7
+#define ns_board_v1_Hello_location_window_s_tag  8
 #define ns_board_v1_HelloResult_protocol_major_tag 1
 #define ns_board_v1_HelloResult_protocol_minor_tag 2
 #define ns_board_v1_HelloResult_compatible_tag   3
 #define ns_board_v1_HelloResult_firmware_version_tag 4
 #define ns_board_v1_HelloResult_ota_image_confirmed_tag 5
+#define ns_board_v1_HelloResult_records_ack_tag  6
+#define ns_board_v1_HelloResult_stream_id_tag    8
+#define ns_board_v1_HelloResult_resume_rseq_tag  9
+#define ns_board_v1_HelloResult_first_available_rseq_tag 10
+#define ns_board_v1_HelloResult_next_rseq_tag    11
+#define ns_board_v1_HelloResult_orphan_max_s_tag 12
 #define ns_board_v1_SetTime_unix_time_ms_tag     1
 #define ns_board_v1_Configure_wifi_ap_tag        1
 #define ns_board_v1_Configure_wifi_client_tag    2
@@ -703,6 +775,8 @@ extern "C" {
 #define ns_board_v1_OtaBeginResult_window_bytes_tag 2
 #define ns_board_v1_OtaBeginResult_start_offset_tag 3
 #define ns_board_v1_Ping_nonce_tag               1
+#define ns_board_v1_AckRecords_stream_id_tag     1
+#define ns_board_v1_AckRecords_through_rseq_tag  2
 #define ns_board_v1_ControlRequest_request_id_tag 1
 #define ns_board_v1_ControlRequest_hello_tag     2
 #define ns_board_v1_ControlRequest_set_time_tag  3
@@ -715,6 +789,7 @@ extern "C" {
 #define ns_board_v1_ControlRequest_ota_end_tag   10
 #define ns_board_v1_ControlRequest_ota_abort_tag 11
 #define ns_board_v1_ControlRequest_ping_tag      12
+#define ns_board_v1_ControlRequest_ack_records_tag 13
 #define ns_board_v1_PingResult_nonce_tag         1
 #define ns_board_v1_PingResult_board_time_ms_tag 2
 #define ns_board_v1_PingResult_time_synced_tag   3
@@ -744,6 +819,13 @@ extern "C" {
 #define ns_board_v1_BoardStatus_pairing_mode_tag 17
 #define ns_board_v1_BoardStatus_bond_count_tag   18
 #define ns_board_v1_BoardStatus_mtu_tag          19
+#define ns_board_v1_BoardStatus_stream_id_tag    20
+#define ns_board_v1_BoardStatus_first_available_rseq_tag 21
+#define ns_board_v1_BoardStatus_next_rseq_tag    22
+#define ns_board_v1_BoardStatus_backlog_bytes_tag 23
+#define ns_board_v1_BoardStatus_conn_interval_us_tag 24
+#define ns_board_v1_BoardStatus_stop_reason_tag  25
+#define ns_board_v1_BoardStatus_dropped_unnumbered_records_tag 26
 #define ns_board_v1_ApObservation_board_time_ms_tag 1
 #define ns_board_v1_ApObservation_channel_tag    2
 #define ns_board_v1_ApObservation_frequency_mhz_tag 3
@@ -827,6 +909,8 @@ extern "C" {
 #define ns_board_v1_Record_gps_tag               5
 #define ns_board_v1_RecordBatch_time_synced_tag  1
 #define ns_board_v1_RecordBatch_records_tag      2
+#define ns_board_v1_RecordBatch_first_rseq_tag   3
+#define ns_board_v1_RecordBatch_backlog_tag      4
 #define ns_board_v1_RawFrame_board_time_us_tag   1
 #define ns_board_v1_RawFrame_time_synced_tag     2
 #define ns_board_v1_RawFrame_channel_tag         3
@@ -871,7 +955,8 @@ X(a, STATIC,   ONEOF,    MESSAGE,  (command,forget_bonds,command.forget_bonds), 
 X(a, STATIC,   ONEOF,    MESSAGE,  (command,ota_begin,command.ota_begin),   9) \
 X(a, STATIC,   ONEOF,    MESSAGE,  (command,ota_end,command.ota_end),  10) \
 X(a, STATIC,   ONEOF,    MESSAGE,  (command,ota_abort,command.ota_abort),  11) \
-X(a, STATIC,   ONEOF,    MESSAGE,  (command,ping,command.ping),  12)
+X(a, STATIC,   ONEOF,    MESSAGE,  (command,ping,command.ping),  12) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (command,ack_records,command.ack_records),  13)
 #define ns_board_v1_ControlRequest_CALLBACK NULL
 #define ns_board_v1_ControlRequest_DEFAULT NULL
 #define ns_board_v1_ControlRequest_command_hello_MSGTYPE ns_board_v1_Hello
@@ -885,6 +970,7 @@ X(a, STATIC,   ONEOF,    MESSAGE,  (command,ping,command.ping),  12)
 #define ns_board_v1_ControlRequest_command_ota_end_MSGTYPE ns_board_v1_OtaEnd
 #define ns_board_v1_ControlRequest_command_ota_abort_MSGTYPE ns_board_v1_OtaAbort
 #define ns_board_v1_ControlRequest_command_ping_MSGTYPE ns_board_v1_Ping
+#define ns_board_v1_ControlRequest_command_ack_records_MSGTYPE ns_board_v1_AckRecords
 
 #define ns_board_v1_ControlResponse_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT32,   request_id,        1) \
@@ -904,7 +990,11 @@ X(a, STATIC,   ONEOF,    MESSAGE,  (payload,ping,payload.ping),   7)
 #define ns_board_v1_Hello_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT32,   protocol_major,    1) \
 X(a, STATIC,   SINGULAR, UINT32,   protocol_minor,    2) \
-X(a, STATIC,   SINGULAR, STRING,   app_version,       3)
+X(a, STATIC,   SINGULAR, STRING,   app_version,       3) \
+X(a, STATIC,   SINGULAR, BOOL,     records_ack,       4) \
+X(a, STATIC,   SINGULAR, FIXED32,  stream_id,         6) \
+X(a, STATIC,   SINGULAR, UINT32,   resume_from_rseq,   7) \
+X(a, STATIC,   SINGULAR, UINT32,   location_window_s,   8)
 #define ns_board_v1_Hello_CALLBACK NULL
 #define ns_board_v1_Hello_DEFAULT NULL
 
@@ -913,7 +1003,13 @@ X(a, STATIC,   SINGULAR, UINT32,   protocol_major,    1) \
 X(a, STATIC,   SINGULAR, UINT32,   protocol_minor,    2) \
 X(a, STATIC,   SINGULAR, BOOL,     compatible,        3) \
 X(a, STATIC,   SINGULAR, STRING,   firmware_version,   4) \
-X(a, STATIC,   SINGULAR, BOOL,     ota_image_confirmed,   5)
+X(a, STATIC,   SINGULAR, BOOL,     ota_image_confirmed,   5) \
+X(a, STATIC,   SINGULAR, BOOL,     records_ack,       6) \
+X(a, STATIC,   SINGULAR, FIXED32,  stream_id,         8) \
+X(a, STATIC,   SINGULAR, UINT32,   resume_rseq,       9) \
+X(a, STATIC,   SINGULAR, UINT32,   first_available_rseq,  10) \
+X(a, STATIC,   SINGULAR, UINT32,   next_rseq,        11) \
+X(a, STATIC,   SINGULAR, UINT32,   orphan_max_s,     12)
 #define ns_board_v1_HelloResult_CALLBACK NULL
 #define ns_board_v1_HelloResult_DEFAULT NULL
 
@@ -993,6 +1089,12 @@ X(a, STATIC,   SINGULAR, UINT32,   nonce,             1)
 #define ns_board_v1_Ping_CALLBACK NULL
 #define ns_board_v1_Ping_DEFAULT NULL
 
+#define ns_board_v1_AckRecords_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, FIXED32,  stream_id,         1) \
+X(a, STATIC,   SINGULAR, UINT32,   through_rseq,      2)
+#define ns_board_v1_AckRecords_CALLBACK NULL
+#define ns_board_v1_AckRecords_DEFAULT NULL
+
 #define ns_board_v1_PingResult_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT32,   nonce,             1) \
 X(a, STATIC,   SINGULAR, UINT64,   board_time_ms,     2) \
@@ -1019,13 +1121,22 @@ X(a, STATIC,   SINGULAR, UENUM,    gps_state,        15) \
 X(a, STATIC,   OPTIONAL, UINT32,   battery_mv,       16) \
 X(a, STATIC,   SINGULAR, BOOL,     pairing_mode,     17) \
 X(a, STATIC,   SINGULAR, UINT32,   bond_count,       18) \
-X(a, STATIC,   SINGULAR, UINT32,   mtu,              19)
+X(a, STATIC,   SINGULAR, UINT32,   mtu,              19) \
+X(a, STATIC,   SINGULAR, FIXED32,  stream_id,        20) \
+X(a, STATIC,   SINGULAR, UINT32,   first_available_rseq,  21) \
+X(a, STATIC,   SINGULAR, UINT32,   next_rseq,        22) \
+X(a, STATIC,   SINGULAR, UINT32,   backlog_bytes,    23) \
+X(a, STATIC,   SINGULAR, UINT32,   conn_interval_us,  24) \
+X(a, STATIC,   SINGULAR, UENUM,    stop_reason,      25) \
+X(a, STATIC,   SINGULAR, UINT32,   dropped_unnumbered_records,  26)
 #define ns_board_v1_BoardStatus_CALLBACK NULL
 #define ns_board_v1_BoardStatus_DEFAULT NULL
 
 #define ns_board_v1_RecordBatch_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, BOOL,     time_synced,       1) \
-X(a, STATIC,   REPEATED, MESSAGE,  records,           2)
+X(a, STATIC,   REPEATED, MESSAGE,  records,           2) \
+X(a, STATIC,   SINGULAR, UINT32,   first_rseq,        3) \
+X(a, STATIC,   SINGULAR, BOOL,     backlog,           4)
 #define ns_board_v1_RecordBatch_CALLBACK NULL
 #define ns_board_v1_RecordBatch_DEFAULT NULL
 #define ns_board_v1_RecordBatch_records_MSGTYPE ns_board_v1_Record
@@ -1180,6 +1291,7 @@ extern const pb_msgdesc_t ns_board_v1_OtaBeginResult_msg;
 extern const pb_msgdesc_t ns_board_v1_OtaEnd_msg;
 extern const pb_msgdesc_t ns_board_v1_OtaAbort_msg;
 extern const pb_msgdesc_t ns_board_v1_Ping_msg;
+extern const pb_msgdesc_t ns_board_v1_AckRecords_msg;
 extern const pb_msgdesc_t ns_board_v1_PingResult_msg;
 extern const pb_msgdesc_t ns_board_v1_BoardStatus_msg;
 extern const pb_msgdesc_t ns_board_v1_RecordBatch_msg;
@@ -1210,6 +1322,7 @@ extern const pb_msgdesc_t ns_board_v1_OtaAck_msg;
 #define ns_board_v1_OtaEnd_fields &ns_board_v1_OtaEnd_msg
 #define ns_board_v1_OtaAbort_fields &ns_board_v1_OtaAbort_msg
 #define ns_board_v1_Ping_fields &ns_board_v1_Ping_msg
+#define ns_board_v1_AckRecords_fields &ns_board_v1_AckRecords_msg
 #define ns_board_v1_PingResult_fields &ns_board_v1_PingResult_msg
 #define ns_board_v1_BoardStatus_fields &ns_board_v1_BoardStatus_msg
 #define ns_board_v1_RecordBatch_fields &ns_board_v1_RecordBatch_msg
@@ -1224,10 +1337,11 @@ extern const pb_msgdesc_t ns_board_v1_OtaAck_msg;
 
 /* Maximum encoded size of messages (where known) */
 #define NS_BOARD_V1_NS_BOARD_PB_H_MAX_SIZE       ns_board_v1_RecordBatch_size
+#define ns_board_v1_AckRecords_size              11
 #define ns_board_v1_ApObservation_size           319
 #define ns_board_v1_BleObservation_size          127
 #define ns_board_v1_BoardInfo_size               115
-#define ns_board_v1_BoardStatus_size             108
+#define ns_board_v1_BoardStatus_size             152
 #define ns_board_v1_ClientObservation_size       73
 #define ns_board_v1_ConfigureResult_size         392
 #define ns_board_v1_Configure_size               426
@@ -1236,8 +1350,8 @@ extern const pb_msgdesc_t ns_board_v1_OtaAck_msg;
 #define ns_board_v1_EnterPairingMode_size        0
 #define ns_board_v1_ForgetBonds_size             0
 #define ns_board_v1_GpsFix_size                  72
-#define ns_board_v1_HelloResult_size             49
-#define ns_board_v1_Hello_size                   45
+#define ns_board_v1_HelloResult_size             80
+#define ns_board_v1_Hello_size                   64
 #define ns_board_v1_OtaAbort_size                0
 #define ns_board_v1_OtaAck_size                  8
 #define ns_board_v1_OtaBeginResult_size          18
@@ -1247,7 +1361,7 @@ extern const pb_msgdesc_t ns_board_v1_OtaAck_msg;
 #define ns_board_v1_Ping_size                    6
 #define ns_board_v1_ProbeObservation_size        115
 #define ns_board_v1_RawFrame_size                576
-#define ns_board_v1_RecordBatch_size             3902
+#define ns_board_v1_RecordBatch_size             3910
 #define ns_board_v1_Record_size                  322
 #define ns_board_v1_SetTime_size                 11
 #define ns_board_v1_Start_size                   0

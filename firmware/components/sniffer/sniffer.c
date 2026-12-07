@@ -46,6 +46,12 @@ static volatile bool s_running;
 static volatile bool s_parse_data;  // data frames feed the aggregator (wifi_client)
 static volatile sniffer_stats_t s_stats;
 
+// Channels tuned since the last sniffer_take_visited, one bit per
+// channel_planner_index. 64 bits are not one store on this core, so a
+// spinlock guards it (held for a few instructions).
+static uint64_t s_visited;
+static portMUX_TYPE s_visited_mux = portMUX_INITIALIZER_UNLOCKED;
+
 // Task-owned state.
 static aggregator_t s_agg;
 static channel_planner_t s_planner;
@@ -135,6 +141,12 @@ static void publish(uint8_t channel)
 {
     s_channel = channel;
     s_tag = (s_gen << 8) | channel;
+    int i = channel_planner_index(channel);
+    if (i >= 0) {
+        portENTER_CRITICAL(&s_visited_mux);
+        s_visited |= 1ULL << i;
+        portEXIT_CRITICAL(&s_visited_mux);
+    }
 }
 
 static void end_dwell(void)
@@ -348,6 +360,14 @@ esp_err_t sniffer_stop(void)
 }
 
 uint32_t sniffer_current_channel(void) { return s_channel; }
+
+void sniffer_take_visited(uint64_t *mask)
+{
+    portENTER_CRITICAL(&s_visited_mux);
+    *mask = s_visited;
+    s_visited = 0;
+    portEXIT_CRITICAL(&s_visited_mux);
+}
 
 void sniffer_get_stats(sniffer_stats_t *out)
 {

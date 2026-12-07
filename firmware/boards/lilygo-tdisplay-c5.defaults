@@ -1,0 +1,35 @@
+# LILYGO T-Display C5 (ESP32-C5-WROOM-1U-N16R8: 16 MB flash, 8 MB PSRAM;
+# 1.9 in 170 x 320 ST7789 screen, AXP2602 fuel gauge, no status LED).
+CONFIG_IDF_TARGET="esp32c5"
+CONFIG_NS_BOARD_LILYGO_TDISPLAY_C5=y
+# The 8 MB partition table: the OTA slots are the same size as on the other
+# C5 boards, and the rest of the 16 MB stays unused.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/partitions-8mb.csv"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Skip the boot-time PSRAM test (about 2 s).
+CONFIG_SPIRAM_MEMTEST=n
+# Console on the USB port: UART0's pins (GPIO11/12) are the Qwiic UART
+# connector, where a GPS module connects.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# LVGL for the screen: RGB565, only the fonts used. Its objects go to PSRAM
+# through display_lvgl_mem.c: plain malloc would keep them in internal RAM
+# (SPIRAM_MALLOC_ALWAYSINTERNAL), which the radios and task stacks need.
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_USE_CUSTOM_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_FONT_MONTSERRAT_40=y
+CONFIG_LV_USE_LOG=n
+CONFIG_LV_USE_SYSMON=n
+CONFIG_LV_BUILD_EXAMPLES=n
+CONFIG_LV_BUILD_DEMOS=n
+# Wrap text at spaces and punctuation but not at hyphens, so "NS-7C3A" and
+# "Wi-Fi" stay whole.
+CONFIG_LV_TXT_BREAK_CHARS=" ,.;:_)]}"

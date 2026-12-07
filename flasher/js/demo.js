@@ -44,6 +44,7 @@ export function show(name, published) {
     "error-busy": () => ui.showError(describeError("connect", { name: "InvalidStateError" }, null)),
     done: () => ui.showDone(board("esp32c5-devkitc1"), { name: "NS-1A2B" }),
     "done-xiao": () => ui.showDone(board("xiao-esp32c5"), { name: "NS-7F3C" }),
+    "done-tdisplay": () => ui.showDone(board("lilygo-tdisplay-c5"), { name: "NS-4D2E" }),
     reading: () => ui.showDone(board("esp32c5-devkitc1"), { reading: true }),
     noname: () => ui.showDone(board("esp32c5-devkitc1"), {}),
     stuck: () => ui.showDone(board("esp32c5-devkitc1"), { downloadMode: true }),

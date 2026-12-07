@@ -74,8 +74,8 @@ HTTP does not.
 
 To review a step without a board, add `?demo=<step>`: `connect`, `choose`,
 `choose-one`, `small`, `unsupported`, `erasing`, `install`, `error-connect`,
-`error-write`, `error-busy`, `done`, `done-xiao`, `reading`, `noname`, `stuck`,
-`gate-mobile`, `gate-browser` or `gate-insecure`.
+`error-write`, `error-busy`, `done`, `done-xiao`, `done-tdisplay`, `reading`,
+`noname`, `stuck`, `gate-mobile`, `gate-browser` or `gate-insecure`.
 
 ## Publish on GitHub Pages
 
@@ -112,4 +112,6 @@ an entry to `js/boards.js` with the same id and the `chipFamily` that
 esptool-js reports for its chip. Give it a drawing: reuse one from
 `js/art.js` (`devkitc`, `devkitc-s3`, `devkitm`, `xiao`) if the USB ports, buttons
 and LED are in the same places, or add one traced from the maker's photo. A board with a different reset button label, download
-mode steps or LED color sets `resetButton`, `downloadMode` or `ledColor`.
+mode steps or LED color sets `resetButton`, `downloadMode` or `ledColor`. A board
+with no status LED sets `led: false`, and the last step tells the user to wait
+for "Ready to pair" on its screen instead.

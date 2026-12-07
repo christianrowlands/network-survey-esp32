@@ -10,11 +10,12 @@ BLE as described in [`docs/protocol.md`](../docs/protocol.md).
 |---|---|---|---|---|---|---|---|
 | `esp32c5-devkitc1` | Espressif ESP32-C5-DevKitC-1 | ESP32-C5 | yes | RGB, GPIO27 | GPIO28 | 8 MB | yes |
 | `xiao-esp32c5` | Seeed Studio XIAO ESP32-C5 | ESP32-C5 | yes | yellow, GPIO27 | GPIO28 | 8 MB | no, pins unverified |
+| `lilygo-tdisplay-c5` | LILYGO T-Display C5 | ESP32-C5 | yes | none, the screen replaces it | GPIO28 | 16 MB | no, display UI in development |
 | `esp32c6-devkitc1` | Espressif ESP32-C6-DevKitC-1 | ESP32-C6 | no | RGB, GPIO8 | GPIO9 | 8 MB | no, pins unverified |
 | `esp32s3-devkitc1` | Espressif ESP32-S3-DevKitC-1 | ESP32-S3 | no | RGB, GPIO48 | GPIO0 | 8 MB | no, pins unverified |
 | `esp32c3-devkitm1` | Espressif ESP32-C3-DevKitM-1 | ESP32-C3 | no | RGB, GPIO8 | GPIO9 | 4 MB | no, pins unverified |
 
-All five build. Only the ESP32-C5-DevKitC-1 has been run on hardware; the
+All six build. Only the ESP32-C5-DevKitC-1 has been run on hardware; the
 other pin maps (LED, button, the XIAO's battery and GPS pins) come from vendor
 documentation. [`docs/hardware.md`](../docs/hardware.md) has the full pin maps,
 GPS wiring, battery and enclosure notes.
@@ -86,6 +87,163 @@ bond). Pairing rules are in `docs/protocol.md` section 3.
 Holding BOOT while the board powers up or resets starts the chip's ROM
 download mode instead of the firmware, so press it just after power-up.
 
+## Screen (LILYGO T-Display C5)
+
+The T-Display C5 has no status LED; its 170 x 320 screen shows the same
+states in words, with the LED's colors. Hold the board with the screen facing
+you and the USB-C connector at the bottom (`CONFIG_NS_DISPLAY_FLIP` turns it
+180 degrees; the button hints follow). The hints along the bottom edge sit
+above the buttons.
+
+### When it is lit
+
+- **Lit** for one timeout (20 s, `CONFIG_NS_DISPLAY_TIMEOUT_S`) after
+  power-up, after any button press, and when the pairing window opens, a
+  phone pairs, the bonds are deleted, a firmware update starts, something
+  fails to start or the battery drops to 10 %. It stays lit while the pairing
+  window is open, during an update with a phone connected and while a button
+  is held. Connecting, disconnecting and starting or stopping a survey do not
+  light it: Android connects only while it needs the Scout, so these happen
+  often.
+- **On battery**, after the timeout the screen goes dark and a colored dot at
+  its top end flashes for 100 ms every few seconds (the heartbeat, below).
+- **On USB power**, after the timeout the Status page stays on, dimmed to
+  `CONFIG_NS_DISPLAY_AMBIENT_BRIGHTNESS` (step 2 of 16; 0 makes it go dark
+  instead). It never flashes. Plugging in while dark dims it up; unplugging
+  while dimmed makes it dark.
+
+A press on a dark or dimmed screen only lights it, on the Status page: that
+press's release, and any hold after it, do nothing else.
+
+### Buttons
+
+| Button | Lit screen | Dark or dimmed screen |
+|---|---|---|
+| IO0 (left of USB-C), press | Next page | Light the screen |
+| IO0, hold | From 0.5 s a panel fills; at 3 s the Scout turns off (next section) | Light the screen only |
+| BOOT (right of USB-C), press | Screen off: dark on battery, fully dark on USB until the next button press, event or replug | Light the screen |
+| BOOT, hold 3 s | Open the pairing window (as on the other boards; a panel shows the progress) | The same |
+| BOOT, press within 5 s of start and hold 10 s | Delete all bonds | The same |
+
+An IO0 press is a release within 0.5 s; a longer hold never turns the page.
+While starting, both presses are ignored. During an update, IO0 presses are
+ignored and a hold shows "Can't turn off during an update". While the
+pairing window is open, BOOT's press does nothing (the window keeps the
+screen on). While the automatic-off countdown shows, any press cancels it
+and does nothing else.
+
+### Pages
+
+IO0 cycles Status, Survey (only while surveying) and This Scout.
+
+| Status page | Shows |
+|---|---|
+| Starting | Firmware version; why it turned off last time; "You can let go" while the power-on hold is still down |
+| Ready to pair | No phone yet, or the pairing window with its countdown, and what to tap in the app |
+| No phone / Connected | Idle, with what to do next and a summary of the last survey |
+| Surveying | Distinct access points, clients and Bluetooth devices with their rate per minute, when records last reached the phone, and a strip of the channels visited at 2.4 and 5 GHz |
+| Phone away | Time left before the Scout stops the survey and how much is not sent yet. With an app that acknowledges records that is up to 4 hours (`CONFIG_NS_ORPHAN_MAX_MIN`), or sooner when the phone's location history runs out or storage fills; with older apps, 5 minutes |
+| Updating | Percent of the image received; keep it powered and near the phone |
+| Problem | Part of the Scout did not start, and how to restart it |
+
+The Survey page shows frames per second with a 100 s history, records sent,
+the share not sent yet, the phone's signal, GPS satellites and whether BLE is
+scanned. This Scout lists the firmware version, paired phones, battery
+voltage, the current drawn (a 5 minute average on battery) or charging,
+battery time left and uptime. The battery percent at the top comes from the
+board's AXP2602 fuel gauge, which also fills `BoardStatus.battery_mv`, so
+both apps show the Scout's battery.
+
+### Heartbeat
+
+While the screen is dark on battery a 48 px dot at the top end of the screen
+flashes for 100 ms (a double flash is on 100 ms, off 150 ms, on 100 ms). The
+first matching row wins:
+
+| State | Dot | Every |
+|---|---|---|
+| Problem | Red, double | 5 s |
+| Surveying, phone away | Amber, double | 5 s |
+| Surveying | Green | 5 s |
+| Updating with no phone | Magenta | 5 s |
+| Connected, idle | Blue | 10 s |
+| No phone, or not paired | White | 10 s |
+
+At 10 % battery or less the dot turns red and keeps its rhythm. There is no
+flash on USB power (the screen stays dimmed instead), or while off. So no
+flash for 10 s means off or flat. It costs about 0.3 to 2 mA on average
+(estimate). `CONFIG_NS_DISPLAY_HEARTBEAT=n` turns it off;
+`CONFIG_NS_DISPLAY_HEARTBEAT_BRIGHTNESS`, `_ACTIVE_S` and `_IDLE_S` set its
+brightness and periods.
+
+For power measurements, `CONFIG_NS_DISPLAY_LOG_CURRENT` logs the fuel
+gauge's average battery current every 60 s with the screen state and
+backlight step (it then reads the gauge every 2 s, also while dark).
+
+### Code
+
+The screen code is in `components/display`:
+
+- `display_model*.c` decide what each page says, `display_format.c` and
+  `display_stats.c` format values and keep the short histories (host tests in
+  `test/host/display`; `make -C test/host/display render` draws every screen
+  to PNG with the real view code).
+- `screen_ctl.c` is the button map and the lit, dimmed and dark states with
+  the turn-off flow (host tests in `test/host/screen_ctl`), and
+  `heartbeat_model.c` picks the heartbeat (`test/host/heartbeat`).
+- `display.c` runs the task, `display_sample.c` reads the board's state,
+  `display_power.c` feeds the power policy, `display_view.c` draws with LVGL,
+  `display_heartbeat.c` flashes the dot and `display_lcd.c` drives the panel
+  and backlight.
+
+Boards without a screen do not build LVGL.
+
+## Turning it off and on (T-Display C5)
+
+IO0 is also the power button. Off is a soft-off: the ESP32-C5 sleeps in deep
+sleep and IO0 wakes it (`CONFIG_NS_POWER_OFF`, on by default for this board;
+it needs a second button on an LP GPIO, GPIO0 to GPIO6, with an external
+pull-up).
+
+| Gesture | Result |
+|---|---|
+| Hold IO0 for 3 s, starting on a lit screen | Turns off. A press on a dark or dim screen only wakes it, so a pocket cannot turn it off. Letting go early cancels. |
+| Hold IO0 for about 2 s while off | Turns on. A shorter press goes straight back to sleep before the radios or the screen start (`CONFIG_NS_POWER_ON_HOLD_MS`, 1.5 s from the wake). |
+| Reset (pinhole), or connect the battery | Starts at once, no hold needed |
+| Plug in USB-C while off | Nothing: USB power does not wake it (the battery charges) |
+
+Turning off stops a survey, sends the records still buffered to a connected
+phone for up to 3 s, tells the phone it is turning off (`BoardStatus.state`
+`BOARD_STATE_OFF`), disconnects and then sleeps. "Turning off" shows for at
+least 1.5 s (3 s when it turns off by itself), with a reminder to unplug the
+GPS when one was seen. If a survey would lose unsent records (the phone is
+away and part of the survey is not sent yet) the screen asks "Turn off?"
+first: press IO0 again to turn off, press BOOT to cancel; it cancels by
+itself after 10 s. It cannot turn off during a firmware update.
+
+It also turns off by itself:
+
+- after 30 minutes on battery with no phone connected, no survey, no pairing
+  window, no update and no button press (`CONFIG_NS_AUTO_OFF_MIN`, 0 turns
+  this off). The screen shows a 60 s countdown first; any button cancels it.
+  A connected phone that is idle keeps it on. When a survey has stopped (the
+  phone's Stop, or the phone was away) and records the phone has not
+  acknowledged are still stored, the Scout first waits up to 2 hours from the
+  stop
+  (`CONFIG_NS_AUTO_OFF_HOLD_MIN`), advertising, so the phone can collect them
+  (apps with acked delivery only; `docs/protocol.md` section 5).
+- when the battery reaches 5 % (`CONFIG_NS_POWER_CRITICAL_PERCENT`) or drops
+  below 3.40 V, twice in a row, on battery. This protects the cell from deep
+  discharge while it sits switched off.
+
+The reason shows on the next Starting screen. A button that stays pressed
+(in a bag) is treated as stuck after 8 s from a wake or 15 s into a hold:
+the board then sleeps until it is let go instead of waking over and over.
+
+Developers: the USB serial console disconnects when the board turns off,
+and the serial port reappears when it turns on again. Soft-off draw and the
+GPS caveat are in `docs/hardware.md`.
+
 ## GPS (optional)
 
 A GPS receiver that sends NMEA 0183 (GGA and RMC, any talker) at 9600 baud can
@@ -134,7 +292,9 @@ by default and rate limited (docs/protocol.md section 9).
 | `main/` | Startup and wiring between modules |
 | `components/board/` | Board Kconfig, model, chip, battery input |
 | `components/gatt_server/` | NimBLE peripheral, NS Board Service, advertising |
-| `components/ui_io/` | Status LED patterns and BOOT button events |
+| `components/ui_io/` | Status LED patterns, BOOT and second button events |
+| `components/power/` | Soft-off: wake check, shutdown, deep sleep, and the auto-off and battery policy |
+| `components/display/` | T-Display C5 screen: pages, buttons, heartbeat, turning off |
 | `components/ns_proto/` | Generated nanopb code for `proto/ns_board.proto` |
 | `components/sniffer/`, `dot11_parser/`, `aggregator/`, `channel_planner/`, `link/`, `ota/`, `gps/`, `ble_sniffer/` | Survey pipeline modules |
 | `partitions/` | Partition tables (two OTA slots) for 4 MB and 8 MB flash |

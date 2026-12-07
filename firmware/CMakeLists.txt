@@ -12,5 +12,13 @@ set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # One committed lock file per chip, so builds for several targets do not
 # rewrite each other's (component versions are pinned exactly in the manifests).
-idf_build_set_property(DEPENDENCIES_LOCK dependencies.lock.${IDF_TARGET})
+# A board whose dependencies differ from the other boards of its chip (the
+# T-Display C5 adds LVGL) has its own, dependencies.lock.<board>.
+set(lock dependencies.lock.${IDF_TARGET})
+if(SDKCONFIG_DEFAULTS MATCHES "boards/([^/;]+)\\.defaults")
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/dependencies.lock.${CMAKE_MATCH_1}")
+        set(lock dependencies.lock.${CMAKE_MATCH_1})
+    endif()
+endif()
+idf_build_set_property(DEPENDENCIES_LOCK ${lock})
 project(network_survey_board)

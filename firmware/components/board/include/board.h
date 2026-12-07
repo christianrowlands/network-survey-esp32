@@ -23,3 +23,17 @@ bool board_has_battery(void);
 // Reads the battery voltage. ESP_ERR_NOT_SUPPORTED when the board has no
 // battery input.
 esp_err_t board_battery_mv(uint32_t *out_mv);
+
+typedef struct {
+    uint32_t mv;
+    int percent;         // state of charge, -1 unknown
+    int current_ma;      // positive while charging
+    bool charging;
+    int temp_c;
+    int health_percent;  // -1 unknown
+} board_battery_t;
+
+// Full battery reading from a fuel gauge (cached for 2 s; any task).
+// ESP_ERR_NOT_SUPPORTED without a gauge, ESP_ERR_NOT_FOUND when it does not
+// answer.
+esp_err_t board_battery_read(board_battery_t *out);

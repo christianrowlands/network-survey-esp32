@@ -32,3 +32,6 @@ void ota_start_self_test(bool (*healthy)(void));
 
 // True while the running image waits for confirmation.
 bool ota_image_pending(void);
+
+// Bytes received of the image being transferred. False when none is. Any task.
+bool ota_progress(uint32_t *done, uint32_t *total);

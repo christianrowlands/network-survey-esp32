@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "conn_track.h"
 #include "gatt_server.h"
 #include "host/ble_uuid.h"
 #include "pairing_policy.h"
@@ -36,6 +37,24 @@ bool gatt_link_bonded(uint16_t conn_handle);
 void gap_advertise(void);
 void gap_adv_stop(void);
 void gap_emit(gatt_event_t event, uint16_t conn_handle);
+
+// gap_conns.c: the connection list for other tasks, the RSSI and soft-off.
+// gap_conns_init runs before the host starts; the rest is host task only.
+void gap_conns_init(void);
+void gap_conns_publish(const ct_state_t *conns);  // after every change to gap.c's list
+bool gap_conns_off(void);                         // soft-off began: never advertise again
+
+// gap_link.c: link parameters per connection and the board's parameter
+// requests (gatt_server_conn_params, gatt_server_request_conn_params).
+// gap_link_init runs before the host starts; the rest is host task only.
+void gap_link_init(void);
+void gap_link_on_sync(void);
+void gap_link_reset(void);
+void gap_link_on_connect(uint16_t conn);  // requests 2M PHY and DLE, logs the parameters
+void gap_link_on_disconnect(uint16_t conn);
+void gap_link_on_conn_update(uint16_t conn, int status);
+void gap_link_on_phy(uint16_t conn, int status, uint8_t tx_phy, uint8_t rx_phy);
+void gap_link_on_data_len(uint16_t conn, uint16_t tx_octets, uint16_t rx_octets);
 
 // pairing.c: bond policy glue, host task only (pairing_init before the host
 // starts, after ble_store_config_init).

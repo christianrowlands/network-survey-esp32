@@ -18,7 +18,7 @@ if [ "${1:-}" = "--from" ]; then
 fi
 OUT="${1:-$DIST/flasher}"
 
-BOARDS="xiao-esp32c5 esp32c5-devkitc1 esp32c6-devkitc1 esp32s3-devkitc1 esp32c3-devkitm1"
+BOARDS="xiao-esp32c5 esp32c5-devkitc1 lilygo-tdisplay-c5 esp32c6-devkitc1 esp32s3-devkitc1 esp32c3-devkitm1"
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"

@@ -68,10 +68,26 @@ void board_set_gps_present(bool present)
 
 bool board_has_battery(void)
 {
+#if CONFIG_NS_BOARD_FUEL_GAUGE_AXP2602
+    return true;
+#else
     return CONFIG_NS_BOARD_BATTERY_GPIO >= 0;
+#endif
 }
 
-#if CONFIG_NS_BOARD_BATTERY_GPIO >= 0
+#if CONFIG_NS_BOARD_FUEL_GAUGE_AXP2602
+
+esp_err_t board_battery_mv(uint32_t *out_mv)
+{
+    board_battery_t b;
+    esp_err_t err = board_battery_read(&b);
+    if (err == ESP_OK) {
+        *out_mv = b.mv;
+    }
+    return err;
+}
+
+#elif CONFIG_NS_BOARD_BATTERY_GPIO >= 0
 
 static const char *TAG = "board";
 static adc_oneshot_unit_handle_t s_adc;
@@ -140,4 +156,12 @@ esp_err_t board_battery_mv(uint32_t *out_mv)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+#endif
+
+#if !CONFIG_NS_BOARD_FUEL_GAUGE_AXP2602
+esp_err_t board_battery_read(board_battery_t *out)
+{
+    (void)out;
+    return ESP_ERR_NOT_SUPPORTED;
+}
 #endif

@@ -194,12 +194,19 @@ static void test_payload_sizes(void)
         static uint8_t rec[LINK_FRAME_MAX];
         memset(rec, 0x55, sizeof(rec));
         link_batch_t b;
+        // The largest first_rseq (5-byte varint) and backlog: room for max
+        // exactly. A protocol 1.0 batch (no rseq fields) takes it too.
         link_batch_init(&b, buf, payload, 0, true);
+        link_batch_set_rseq(&b, UINT32_MAX, true);
         CHECK(link_batch_can_add(&b, max) && !link_batch_can_add(&b, max + 1));
         CHECK(link_batch_add(&b, rec, max));
         CHECK(link_batch_finish(&b) <= payload);
         link_batch_init(&b, buf, payload, 0, true);
+        link_batch_set_rseq(&b, UINT32_MAX, true);
         CHECK(!link_batch_add(&b, rec, max + 1));
+        link_batch_init(&b, buf, payload, 0, true);
+        CHECK(link_batch_add(&b, rec, max));
+        CHECK(link_batch_finish(&b) + LINK_BATCH_RSEQ_RESERVE <= payload);
     }
 }
 
@@ -558,15 +565,24 @@ static void make_fixtures(void)
     }
     fixture("records_mtu517_seq9", buf, link_batch_finish(&b));
 
-    // Exact fit: an AP record sized so the frame is exactly 182 bytes.
+    // Exact fit: an AP record of the largest size (165 bytes) in an acked
+    // batch with the largest first_rseq encoding (5-byte varint) and backlog,
+    // so the frame is exactly 182 bytes.
     load_record("record_ap", recs[0], sizeof(recs[0]), &r);
     size_t target = link_batch_max_record(182);
+    CHECK(target == 165);
     CHECK(size_ap_exactly(&r, target));
     n = encode(ns_board_v1_Record_fields, &r, msg, sizeof(msg));
     link_batch_init(&b, buf, 182, 42, true);
+    link_batch_set_rseq(&b, 0x10000000, true);
     CHECK(link_batch_add(&b, msg, n));
     size_t len = link_batch_finish(&b);
     CHECK(len == 182);
+    CHECK(decode_frame(buf, len, &d) && d.count == 1);
+    static ns_board_v1_RecordBatch rb;
+    pb_istream_t is = pb_istream_from_buffer(d.msg[0], d.len[0]);
+    CHECK(pb_decode(&is, ns_board_v1_RecordBatch_fields, &rb));
+    CHECK(rb.time_synced && rb.records_count == 1 && rb.first_rseq == 0x10000000 && rb.backlog);
     fixture("records_exact_fit_mtu185_seq42", buf, len);
 }
 

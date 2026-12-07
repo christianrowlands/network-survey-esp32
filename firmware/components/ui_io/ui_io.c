@@ -1,4 +1,5 @@
 #include "ui_io.h"
+#include "ui_hold.h"
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -18,6 +19,7 @@ static const char *TAG = "ui_io";
 #define HOLD_MS 3000
 #define WIPE_HOLD_MS 10000
 #define BOOT_WINDOW_MS 5000
+#define NEXT_PRESS_MS 500  // a second-button release before this is a press
 #define LED_LEVEL 24  // RGB brightness, 0 to 255
 
 #if CONFIG_NS_BOARD_LED_ACTIVE_LOW
@@ -85,6 +87,10 @@ const char *ui_button_event_name(ui_button_event_t event)
     case UI_BUTTON_SHORT_PRESS: return "short press";
     case UI_BUTTON_HOLD_3S: return "hold 3 s";
     case UI_BUTTON_HOLD_10S_AT_BOOT: return "hold 10 s at boot";
+    case UI_BUTTON_PRESSED: return "pressed";
+    case UI_BUTTON_NEXT: return "next";
+    case UI_BUTTON_NEXT_PRESSED: return "next pressed";
+    case UI_BUTTON_NEXT_RELEASED: return "next released";
     }
     return "?";
 }
@@ -174,41 +180,130 @@ static void emit(ui_button_event_t event)
     }
 }
 
+// Debounced state of one button.
+typedef struct {
+    int gpio;
+    bool pressed;
+    int same_reads;
+    int64_t press_start;
+    bool in_boot_window, hold_fired, wipe_fired;
+} button_t;
+
+#if CONFIG_NS_BOARD_BUTTON_GPIO >= 0
+static button_t s_boot = {.gpio = CONFIG_NS_BOARD_BUTTON_GPIO};
+#endif
+#if CONFIG_NS_BOARD_NEXT_BUTTON_GPIO >= 0
+static button_t s_next = {.gpio = CONFIG_NS_BOARD_NEXT_BUTTON_GPIO};
+#endif
+// Hold state of the BOOT button for other tasks: press start (ui_hold.h; 0
+// when released) and whether the press began in the boot window.
+static volatile uint32_t s_boot_press_ms;
+static volatile bool s_boot_press_at_boot;
+// The same for the second button, plus whether the current press was already
+// down when ui_io started (it then sends no events).
+static volatile uint32_t s_next_press_ms;
+static volatile bool s_next_carried;
+
+// Returns +1 on a debounced press, -1 on a debounced release, else 0.
+__attribute__((unused)) static int debounce(button_t *b, int64_t t)
+{
+    bool level_pressed = gpio_get_level(b->gpio) == 0;
+    b->same_reads = (level_pressed != b->pressed) ? b->same_reads + 1 : 0;
+    if (b->same_reads < DEBOUNCE_TICKS) {
+        return 0;
+    }
+    b->same_reads = 0;
+    b->pressed = level_pressed;
+    if (b->pressed) {
+        b->press_start = t;
+        b->in_boot_window = t < BOOT_WINDOW_MS;
+        b->hold_fired = b->wipe_fired = false;
+        return 1;
+    }
+    return -1;
+}
+
 static void button_tick(int64_t t)
 {
 #if CONFIG_NS_BOARD_BUTTON_GPIO >= 0
-    static bool pressed;
-    static int same_reads;
-    static int64_t press_start;
-    static bool in_boot_window, hold_fired, wipe_fired;
-
-    bool level_pressed = gpio_get_level(CONFIG_NS_BOARD_BUTTON_GPIO) == 0;
-    same_reads = (level_pressed != pressed) ? same_reads + 1 : 0;
-    if (same_reads >= DEBOUNCE_TICKS) {
-        same_reads = 0;
-        pressed = level_pressed;
-        if (pressed) {
-            press_start = t;
-            in_boot_window = t < BOOT_WINDOW_MS;
-            hold_fired = wipe_fired = false;
-        } else if (!hold_fired) {
+    button_t *b = &s_boot;
+    int edge = debounce(b, t);
+    if (edge > 0) {
+        s_boot_press_at_boot = b->in_boot_window;
+        s_boot_press_ms = ui_hold_stamp(t);
+        emit(UI_BUTTON_PRESSED);
+    } else if (edge < 0) {
+        s_boot_press_ms = 0;
+        if (!b->hold_fired) {
             emit(UI_BUTTON_SHORT_PRESS);
         }
     }
-    if (pressed) {
-        int64_t held = t - press_start;
-        if (!hold_fired && held >= HOLD_MS) {
-            hold_fired = true;
+    if (b->pressed) {
+        int64_t held = t - b->press_start;
+        if (!b->hold_fired && held >= HOLD_MS) {
+            b->hold_fired = true;
             emit(UI_BUTTON_HOLD_3S);
         }
-        if (in_boot_window && !wipe_fired && held >= WIPE_HOLD_MS) {
-            wipe_fired = true;
+        if (b->in_boot_window && !b->wipe_fired && held >= WIPE_HOLD_MS) {
+            b->wipe_fired = true;
             emit(UI_BUTTON_HOLD_10S_AT_BOOT);
         }
     }
-#else
-    (void)t;
 #endif
+#if CONFIG_NS_BOARD_NEXT_BUTTON_GPIO >= 0
+    // Only a quick release turns the page: a longer hold is the power
+    // button's (the display task watches ui_io_next_hold), and letting go of
+    // a hold must not also act as a press.
+    int next_edge = debounce(&s_next, t);
+    if (s_next_carried) {
+        if (next_edge < 0) {
+            s_next_carried = false;  // the power-on hold ended; it was not a press
+        }
+    } else if (next_edge > 0) {
+        s_next_press_ms = ui_hold_stamp(t);
+        emit(UI_BUTTON_NEXT_PRESSED);
+    } else if (next_edge < 0) {
+        s_next_press_ms = 0;
+        if (t - s_next.press_start < NEXT_PRESS_MS) {
+            emit(UI_BUTTON_NEXT);
+        }
+        emit(UI_BUTTON_NEXT_RELEASED);
+    }
+#endif
+    (void)t;
+}
+
+bool ui_io_boot_hold(uint32_t *held_ms, bool *at_boot)
+{
+    uint32_t start = s_boot_press_ms;
+    if (start == 0) {
+        return false;
+    }
+    *held_ms = ui_hold_elapsed(start, now_ms());
+    *at_boot = s_boot_press_at_boot;
+    return true;
+}
+
+bool ui_io_next_hold(uint32_t *held_ms)
+{
+    uint32_t start = s_next_press_ms;
+    if (start == 0) {
+        return false;
+    }
+    if (held_ms != NULL) {
+        *held_ms = ui_hold_elapsed(start, now_ms());
+    }
+    return true;
+}
+
+bool ui_io_next_power_on_hold(void)
+{
+    return s_next_carried;
+}
+
+uint32_t ui_io_led_mask(void)
+{
+    return __atomic_load_n(&s_active, __ATOMIC_RELAXED) | (1u << UI_LED_IDLE);
 }
 
 static void ui_task(void *arg)
@@ -223,6 +318,17 @@ static void ui_task(void *arg)
     }
 }
 
+__attribute__((unused)) static void input_init(int gpio, const char *name)
+{
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << gpio,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&io));
+    ESP_LOGI(TAG, "button: %s on GPIO%d", name, gpio);
+}
+
 esp_err_t ui_io_init(ui_button_cb_t button_cb, void *ctx)
 {
     s_button_cb = button_cb;
@@ -232,13 +338,18 @@ esp_err_t ui_io_init(ui_button_cb_t button_cb, void *ctx)
         ESP_LOGW(TAG, "LED init failed, continuing without LED");
     }
 #if CONFIG_NS_BOARD_BUTTON_GPIO >= 0
-    gpio_config_t io = {
-        .pin_bit_mask = 1ULL << CONFIG_NS_BOARD_BUTTON_GPIO,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&io));
-    ESP_LOGI(TAG, "button: BOOT on GPIO%d", CONFIG_NS_BOARD_BUTTON_GPIO);
+    input_init(CONFIG_NS_BOARD_BUTTON_GPIO, "BOOT");
+#endif
+#if CONFIG_NS_BOARD_NEXT_BUTTON_GPIO >= 0
+    input_init(CONFIG_NS_BOARD_NEXT_BUTTON_GPIO, "next");
+    if (gpio_get_level(CONFIG_NS_BOARD_NEXT_BUTTON_GPIO) == 0) {
+        // Still held from before boot: with soft-off, the hold that turned
+        // the board on. Its release is not a press.
+        s_next.pressed = true;
+        s_next.press_start = now_ms();
+        s_next_carried = true;
+        ESP_LOGI(TAG, "button: next held since power-on");
+    }
 #endif
     return xTaskCreate(ui_task, "ui_io", 3072, NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

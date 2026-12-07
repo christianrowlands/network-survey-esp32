@@ -1,6 +1,6 @@
 // Renders the installer's steps. The flow itself lives in app.js.
 
-import { BOARDS, SUPPORTED_CHIPS, ledColor, resetButton } from "./boards.js";
+import { BOARDS, SUPPORTED_CHIPS, hasLed, ledColor, resetButton } from "./boards.js";
 import { boardArt } from "./art.js";
 
 const $ = (id) => document.getElementById(id);
@@ -198,11 +198,16 @@ export function showError({ title, text, tips = [], log = [] }) {
 // name: the Scout's NS-XXXX name, or null. reading: still listening for it.
 // downloadMode: the board started in download mode instead of the firmware.
 export function showDone(board, { name = null, reading = false, downloadMode = false, focus = true } = {}) {
-  const colour = ledColor(board);
-  $("done-art").innerHTML = boardArt(board.art, { led: true, name: `${board.name} with its status light on` });
-  $("done-art").style.setProperty("--led", `var(--led-${colour})`);
-  $("led-dot").style.setProperty("--led", `var(--led-${colour})`);
-  $("led-colour").textContent = colour;
+  const led = hasLed(board);
+  const color = ledColor(board);
+  $("done-art").innerHTML = led
+    ? boardArt(board.art, { led: true, name: `${board.name} with its status light on` })
+    : boardArt(board.art, { name: board.name });
+  $("done-art").style.setProperty("--led", `var(--led-${color})`);
+  $("led-cue").hidden = !led;
+  $("screen-cue").hidden = led;
+  $("led-dot").style.setProperty("--led", `var(--led-${color})`);
+  $("led-color").textContent = color;
   $("name-card").hidden = !name;
   $("done-name").textContent = name ?? "";
   $("pair-name").textContent = name ?? "your Scout (NS- and four characters)";

@@ -1,6 +1,6 @@
 # NS Scout protocol
 
-Version 1.0
+Version 1.1
 
 This document describes how an NS Scout (the board) talks to the Network Survey
 phone app over Bluetooth Low Energy. Anyone can build a compatible board: follow
@@ -97,6 +97,32 @@ Length Extension (251-byte PDUs) and an ATT MTU of `BoardInfo.preferred_mtu`
 (517 recommended). The phone decides. Boards must work at any negotiated ATT
 MTU of 185 or more. The usable notification payload is `ATT_MTU - 3` bytes.
 
+**Connection interval.** The board drives the connection interval, since
+CoreBluetooth gives an iOS app no way to set it. `BoardStatus.conn_interval_us`
+(protocol 1.1) reports the interval in use. The reference firmware, once the
+data connection (past `Hello`, subscribed to Records) has been up 5 seconds,
+requests:
+
+- **short:** 15 ms (minimum and maximum), latency 0, supervision timeout
+  6 seconds, while its record ring holds 16 KiB or more (a quarter of the ring
+  if that is smaller) or raw frames are on;
+- **live:** 30 to 45 ms, latency 0, timeout 6 seconds, once the backlog has
+  stayed at 2 KiB or less for 10 seconds, and only when the interval in use is
+  under 30 ms (iOS's default of 30 ms needs no request, and a slower link is
+  left alone).
+
+Both requests meet Apple's accessory rules (multiples of 15 ms, a maximum at
+least 15 ms above the minimum or both 15 ms, a timeout of 6 seconds). The board
+sends at most one request per 5 seconds, none within 2 seconds of any other
+parameter update, and one at a time (it waits up to 45 seconds for the
+answer). A refusal, an accepted update outside the range asked for, or a phone
+update that moves away from an interval the board was granted, counts as a
+refusal: the board waits 10 seconds, then 20, and after three refusals stops
+asking for that mode on that connection, so a phone that keeps overriding
+wins. Apps need no change for this. Android's one-time
+`CONNECTION_PRIORITY_HIGH` at connect (section 15) is fine; apps should not
+re-request a connection priority periodically.
+
 The board also exposes the standard Generic Attribute service (with Service
 Changed) and the Device Information service. The app does not depend on them.
 The phone's own GATT server can also send the board a Service Changed
@@ -186,6 +212,22 @@ one frame:
   `ATT_MTU - 3 - 2 - (size of its length varint)` bytes.
 - The board packs as many messages into a frame as fit. It should not hold a
   partly filled frame for more than about 100 ms waiting for more messages.
+- **Frame size.** A frame is at most `ATT_MTU - 3` bytes, and a board may send
+  any size up to that. The phone must accept every frame size up to
+  `ATT_MTU - 3`. A Records frame can be shorter than `ATT_MTU - 3` even while
+  more records are waiting, so the phone must never infer from a frame's
+  length that the board has caught up, or what the MTU is.
+- **Records frames in the reference firmware** are cut to whole link-layer
+  data packets: the frame is the largest `k * LL_tx_octets - 7` bytes that is
+  at most `ATT_MTU - 3` (7 bytes are the 3-byte ATT header and the 4-byte
+  L2CAP header; the encryption MIC comes on top of the packet octets and does
+  not change this). With Data Length Extension (251 octets) that gives 495
+  bytes at MTU 517 (two full packets instead of 251, 251 and 19) and 244 bytes
+  at MTU 293. Without it (27 octets) MTU 517 gives 506 bytes. When not even one
+  whole packet fits, or the result would be under 182 bytes (the frame size at
+  MTU 185), the board uses the full `ATT_MTU - 3`, so MTU 185 still gives 182.
+  Records are trimmed (below) for the frame size in use. Raw, Status, Control
+  and OTA frames always use the full `ATT_MTU - 3`.
 - Every record must fit in a frame on its own (see "Fitting records" below).
   Other messages are always small enough at an MTU of 185 or more.
 
@@ -196,10 +238,14 @@ counted as loss.
 
 ### Fitting records
 
-A `Record` sent alone in a Records frame may use `ATT_MTU - 12` bytes: 3 for
-the ATT header, 2 for the sequence, 2 for the `RecordBatch` length, 2 for
-`time_synced`, 1 for the records tag and 2 for the `Record` length. At an MTU
-of 185 that is 173 bytes.
+A `Record` sent alone in a Records frame may use `P - 17` bytes, where `P` is
+the frame size the board uses (`ATT_MTU - 3`, or less when the board caps it):
+2 for the sequence, 2 for the `RecordBatch` length, 2 for `time_synced`, 6 for
+`first_rseq`, 2 for `backlog`, 1 for the records tag and 2 for the `Record`
+length. At an MTU of 185 that is 165 bytes. The board sizes records when it
+stores them, before it knows which connection will send them, so it reserves
+the `first_rseq` and `backlog` bytes (protocol 1.1, section 8) on every
+connection. A 1.0 board reserved 9 bytes, not 17 (173 bytes at MTU 185).
 
 Typical records are far smaller. Only an `ApObservation` with long rate and
 suite lists can be larger. In that case the board drops optional detail in this
@@ -211,11 +257,13 @@ order, checking the size after each step, and sets `detail_trimmed`:
 4. `supported_rates`
 5. `pairwise_ciphers` and `akm_suites` beyond the first entry each
 
-The board never drops identity fields (BSSID, SSID, channel) or the `security`
-summary. The largest `ApObservation` the size limits allow fits at an MTU of
-185 after these steps. Only below that MTU can a record still be too large; the
-board then drops it and counts it in `BoardStatus.dropped_records`. The
-reference firmware implements this in
+The board never drops identity fields (BSSID, SSID, channel) or the
+`security` summary. The largest `ApObservation` the size limits allow fits at
+an MTU of 185 after these steps (158 bytes). Only below that MTU can a record
+still be too large; the board then drops it and counts it in
+`BoardStatus.dropped_records`. A record stored while a larger MTU was in use
+is trimmed again the same way when a connection with a smaller MTU sends it,
+rather than dropped. The reference firmware implements the trimming in
 `firmware/components/ns_proto/ns_proto_fit.c`, and a host test checks the
 worst case.
 
@@ -229,10 +277,23 @@ Writes are not framed:
 
 ### Buffering
 
-The board keeps a bounded ring buffer of encoded records. When it is full the
-board drops the oldest records and adds them to `BoardStatus.dropped_records`.
-Capture never waits for BLE. Status and Control traffic take priority over
-Records, and Records take priority over Raw.
+The board keeps a bounded ring buffer of encoded records. Capture never waits
+for BLE. Status and Control traffic take priority over Records, and Records
+take priority over Raw.
+
+- **Without acked delivery** (protocol 1.0, or a phone that does not ask for
+  it): a record leaves the ring when the BLE stack accepts the notification
+  that carries it, and records go out oldest first.
+- **With acked delivery** (section 8, "Acked delivery and resume"): a record
+  stays in the ring until the phone acknowledges it, and new records go out
+  before older ones.
+
+When the ring is full the board drops the oldest records, acknowledged or not,
+and adds them to `BoardStatus.dropped_records`. With acked delivery the phone
+counts these from `rseq` gaps instead (section 8, "Counting losses"), and adds
+only `dropped_unnumbered_records` from Status. The one exception is a board
+surveying with no phone under the 1.1 orphan policy (section 5): it stops
+surveying instead of overwriting records the phone has not acknowledged.
 
 ## 5. Connection flow
 
@@ -243,9 +304,14 @@ Records, and Records take priority over Raw.
 3. Subscribe to Control indications. On the first connection this triggers
    pairing (section 3). Then subscribe to Status, Records, OTA and, when raw
    capture is wanted, Raw.
-4. Send `Hello`, then `SetTime`, then `Configure`, then `Start`.
-5. Receive Status about once a second and Records continuously.
-6. Send `Stop` to end the survey.
+4. Send `Hello`, then `SetTime`, then `Configure`, then `Start`. A 1.1 app
+   asks for acked delivery and gives its resume point in `Hello` (section 8).
+5. Receive Status about once a second and Records continuously. With acked
+   delivery, send `AckRecords` about once a second.
+6. Send `Stop` to end the survey. With acked delivery, keep the link and the
+   survey open until the records stored before `Stop` have arrived and the
+   survey has stored and acknowledged them (section 8, "Stopping and
+   draining").
 
 Until the board has answered a compatible `Hello` on this connection it accepts
 only the commands that never change between major versions (`Hello`, `Ping`,
@@ -253,13 +319,62 @@ only the commands that never change between major versions (`Hello`, `Ping`,
 `RESULT_CODE_INVALID_STATE`.
 
 **Disconnects:** a board that loses its phone while surveying keeps surveying
-with the same configuration and keeps filling the ring buffer, so a short
-dropout loses little if the ring holds: only the few frames already handed to
-the BLE stack when the link dropped are lost, and since sequence numbers
-restart on the new subscription the phone cannot count them. When the phone
+with the same configuration and keeps storing records. When the phone
 reconnects it repeats step 3 and 4; `Start` on a surveying board is a no-op
-and buffered records then flow. A board stops surveying if no bonded phone
-reconnects within 5 minutes; it then returns to idle (it does not restart).
+and stored records then flow.
+
+- With acked delivery nothing is lost to the dropout itself: the board still
+  holds every record the phone has not acknowledged, and sends them again from
+  the phone's resume point. Only records the ring overwrote are lost, and the
+  phone counts them exactly (section 8).
+- Without it, the few frames already handed to the BLE stack when the link
+  dropped are lost, and since sequence numbers restart on the new subscription
+  the phone cannot count them.
+
+**Surveying with no phone (orphan policy).** While the board surveys with no
+bonded phone connected, it stops surveying at the first of the conditions
+below and returns to idle (it does not restart). "The phone left" means the
+last bonded phone disconnected. The board takes the rule from the last bonded
+phone that completed a compatible `Hello`:
+
+- **That phone did not use acked delivery, or sent `location_window_s` 0:**
+  5 minutes after the phone left (`STOP_REASON_ORPHAN_TIMEOUT`). This is the
+  1.0 rule.
+- **Otherwise,** the first of:
+  - **Location window** (`STOP_REASON_LOCATION_WINDOW`): the oldest stored
+    record the phone has not acknowledged is `location_window_s` old. The
+    phone can no longer place older records with its own location history.
+    A board with a GPS receiver (`BoardInfo.gps_present`) skips this rule,
+    since its records come with its own fixes.
+  - **Storage full** (`STOP_REASON_STORAGE_FULL`): the next record would
+    overwrite one the phone has not acknowledged. The board keeps the stored
+    records, drops the record that did not fit (counted in
+    `dropped_records`), and stops.
+  - **Hard limit** (`STOP_REASON_ORPHAN_LIMIT`): `HelloResult.orphan_max_s`
+    after the phone left, so a board that is truly abandoned still stops.
+    The reference firmware sets it with a build option (4 hours by default).
+
+The board reports why its last survey ended in `BoardStatus.stop_reason`, so a
+phone that reconnects to an idle board can tell the user. After any stop
+(an orphan stop or the phone's `Stop`) the board keeps its stored records
+until a phone acknowledges them, the board restarts, or it turns itself off;
+a phone collects them by connecting and sending `Hello` (section 8), with no
+need to `Start` again.
+
+**Staying on for held records.** Stored records are in RAM, so a board that
+turns itself off loses them. A board that turns off on its own when idle
+(the reference firmware's soft-off: on battery, no connection, no survey,
+30 minutes by default) therefore waits after any stop (an orphan stop or the
+phone's `Stop`) when the last phone used acked delivery: while it holds
+records that phone has not acknowledged, it stays on and keeps advertising,
+with capture stopped, so a phone can come back and collect them. It waits at most a build option's time
+from the stop (2 hours by default in the reference firmware). Once nothing
+unacknowledged is held, or that time has passed, the usual idle time starts
+and the board turns off after it unless a phone connects. The critical
+battery cut-off never waits: on an empty battery the board turns off and the
+records are lost. After a phone without acked delivery (or a 1.0 board) the
+idle time starts at the stop, as in protocol 1.0. The hold does not survive
+a restart.
 
 ## 6. Control commands
 
@@ -269,7 +384,10 @@ Control: a `ControlResponse` with the same `request_id`.
 
 - The phone should keep one request outstanding at a time and wait for its
   response (5 seconds is a reasonable timeout; allow 30 seconds for `OtaEnd`).
-- The board handles requests in order and answers every one.
+- The board handles requests in order and answers every one, except
+  `AckRecords` (field 13), which it never answers. `AckRecords` does not count
+  as the outstanding request: the phone may write it while another request
+  waits for its response.
 - A request with no command set, or with a command the board does not know
   (from a newer app), gets `RESULT_CODE_UNSUPPORTED`.
 - A write the board cannot decode (malformed, or over a limit in section 12,
@@ -283,7 +401,7 @@ Control: a `ControlResponse` with the same `request_id`.
 | # | Field | Type | Meaning |
 |---|---|---|---|
 | 1 | `request_id` | uint32 | Chosen by the phone and echoed in the response. |
-| 2 to 12 | `command` | oneof | Exactly one of the commands below. |
+| 2 to 13 | `command` | oneof | Exactly one of the commands below. |
 
 ### ControlResponse
 
@@ -308,6 +426,14 @@ The first command on every connection. It exchanges protocol versions.
 | 1 | `protocol_major` | uint32 | App's protocol major version. |
 | 2 | `protocol_minor` | uint32 | App's protocol minor version. |
 | 3 | `app_version` | string | App version, for board logs (up to 31 bytes). |
+| 4 | `records_ack` | bool | 1.1: the phone wants acked delivery and will send `AckRecords` (section 8). |
+| 5 | | | Reserved for protocol 1.2 (Records codecs). |
+| 6 | `stream_id` | fixed32 | 1.1: the record stream the phone last received from this board, 0 if none. |
+| 7 | `resume_from_rseq` | uint32 | 1.1: the lowest `rseq` of that stream the phone still needs, 0 for everything stored. |
+| 8 | `location_window_s` | uint32 | 1.1: how old a record can be, in seconds, for the phone to still place it with its location history. 0 if unknown. Used by the orphan policy (section 5). Send a lower bound on the time the history spans: a history that keeps only fixes at least 1 second apart and holds 7200 of them covers at least 7199 seconds. |
+
+Fields 6 to 8 matter only with `records_ack`. A board decides on acked
+delivery from `records_ack` alone, never from the app's minor version.
 
 Response: `RESULT_CODE_OK` when the majors match, else
 `RESULT_CODE_INCOMPATIBLE`. Both carry `HelloResult`:
@@ -319,6 +445,17 @@ Response: `RESULT_CODE_OK` when the majors match, else
 | 3 | `compatible` | bool | Majors match. |
 | 4 | `firmware_version` | string | Board firmware version, semantic versioning. |
 | 5 | `ota_image_confirmed` | bool | True on the first Hello after a firmware update: the new image is confirmed (section 10). |
+| 6 | `records_ack` | bool | 1.1: acked delivery is on for this connection. False from a 1.0 board, or when the phone did not ask. |
+| 7 | | | Reserved for protocol 1.2 (Records codec of the backlog). |
+| 8 | `stream_id` | fixed32 | 1.1: the board's current record stream. |
+| 9 | `resume_rseq` | uint32 | 1.1: the first `rseq` the board will send as backlog on this connection. |
+| 10 | `first_available_rseq` | uint32 | 1.1: the oldest stored record. Lower `rseq` values of this stream are gone. |
+| 11 | `next_rseq` | uint32 | 1.1: the `rseq` the next stored record will get. |
+| 12 | `orphan_max_s` | uint32 | 1.1: the longest the board surveys with no phone, in seconds (section 5). |
+
+Fields 8 to 12 are set only when `records_ack` is true. An app decides on
+acked delivery from `records_ack` alone, never from the board's minor version:
+with `records_ack` false it works exactly as with a 1.0 board.
 
 When incompatible, the app blocks surveying and offers a firmware update.
 
@@ -409,6 +546,13 @@ pairable because it has no bonds.
 
 See section 10.
 
+### Start and acked delivery
+
+`Start` and `Stop` do not change the record stream (section 8): a survey
+started after a `Stop` continues the same numbering, and records stored before
+`Stop` keep flowing and stay stored until acknowledged. An idle board sends
+its stored records to an acked connection like a surveying one.
+
 ### Ping (field 12)
 
 | # | Field | Type | Meaning |
@@ -423,6 +567,17 @@ Response: `OK` with `PingResult`:
 | 2 | `board_time_ms` | uint64 | Board time when it answered. |
 | 3 | `time_synced` | bool | Time base of `board_time_ms`. |
 
+### AckRecords (field 13, protocol 1.1)
+
+| # | Field | Type | Meaning |
+|---|---|---|---|
+| 1 | `stream_id` | fixed32 | Stream the ack is for. |
+| 2 | `through_rseq` | uint32 | The phone has received, or counted as lost, every record of the stream up to and including this `rseq`. |
+
+Never answered, in any state: no `ControlResponse` is sent, and the ATT write
+response is the only confirmation. Send `request_id` 0. Rules in section 8,
+"Acknowledging".
+
 ## 7. Status
 
 The board notifies `BoardStatus` on the Status characteristic about once a
@@ -433,12 +588,12 @@ changes.
 |---|---|---|---|
 | 1 | `board_time_ms` | uint64 | Board time (section 8, "Time"). |
 | 2 | `time_synced` | bool | Time base of `board_time_ms`. |
-| 3 | `state` | BoardState | `IDLE`, `SURVEYING`, `OTA` or `ERROR`. |
+| 3 | `state` | BoardState | `IDLE`, `SURVEYING`, `OTA`, `ERROR` or `OFF`. `OFF` is sent once, just before the board turns itself off (soft-off: the power button, no phone for a while, or an empty battery); the disconnect that follows is expected, so the app shows "Scout turned off" rather than starting orphan handling. An app stops reconnecting on `OFF`: the board has already stopped the survey and its advertising, and starts again only when it is turned on. Older apps see an unknown value and then a disconnect, so they treat it as a lost link and keep trying to reconnect, which finds nothing and uses the phone's battery until the user stops it. |
 | 4 | `role` | Role | Role in effect. |
 | 5 | `current_channel` | uint32 | Wi-Fi channel being received on, 0 when none (idle, or in `ROLE_BLE_SNIFFER`). |
 | 6 | `records_per_sec` | uint32 | Records produced over the last second. |
 | 7 | `ring_fill_percent` | uint32 | Records ring buffer fill, 0 to 100. |
-| 8 | `dropped_records` | uint32 | Records dropped since boot (ring full, or too large for the MTU). |
+| 8 | `dropped_records` | uint32 | Records dropped since boot (ring full, or too large for the MTU). Every drop counts once, whatever the connection's mode. With acked delivery it can include records the phone received but had not yet acknowledged when a full ring overwrote them, so the phone does not use it for its loss count: its `rseq` gaps are the true loss (section 8). |
 | 9 | `dropped_raw_frames` | uint32 | Raw frames dropped since boot (rate limit or buffer). |
 | 10 | `dropped_rx_frames` | uint32 | 802.11 frames lost before parsing since boot (receive queue or aggregation table full), plus BLE advertising reports lost the same way. |
 | 11 | `rx_frames_per_sec` | uint32 | 802.11 frames received over the last second. |
@@ -450,6 +605,17 @@ changes.
 | 17 | `pairing_mode` | bool | Pairable: no bonds yet, or an explicit pairing window is open. |
 | 18 | `bond_count` | uint32 | Stored bonds. |
 | 19 | `mtu` | uint32 | Negotiated ATT MTU of this connection. |
+| 20 | `stream_id` | fixed32 | 1.1: current record stream (section 8). |
+| 21 | `first_available_rseq` | uint32 | 1.1: oldest stored record. Lower `rseq` values of this stream are gone. |
+| 22 | `next_rseq` | uint32 | 1.1: the `rseq` the next stored record will get. |
+| 23 | `backlog_bytes` | uint32 | 1.1: encoded bytes of stored records not yet sent on this connection. For catch-up progress. |
+| 24 | `conn_interval_us` | uint32 | 1.1: connection interval of the connection that receives this Status, in microseconds (the 1.25 ms units times 1250, for example 15000, 30000 or 11250). 0 if unknown. |
+| 25 | `stop_reason` | StopReason | 1.1: why the last survey ended (section 5). `NONE` while surveying or if no survey has ended since boot. Other values: `STOP` (the phone sent Stop), `OTA` (an update began), `ORPHAN_TIMEOUT`, `LOCATION_WINDOW`, `STORAGE_FULL`, `ORPHAN_LIMIT`. |
+| 26 | `dropped_unnumbered_records` | uint32 | 1.1: records dropped before they got an `rseq`, since boot: they could not be encoded or trimmed to fit, or they would have overwritten unacknowledged records while the board surveyed with no phone (section 5). A subset of `dropped_records`. |
+
+A 1.1 board fills fields 20 to 26 on every connection, with or without acked
+delivery. With acked delivery, `ring_fill_percent` counts records sent but not
+yet acknowledged too.
 
 Drop counters only grow (until reboot). The app works out new drops from the
 difference between two status messages.
@@ -462,8 +628,251 @@ The Records characteristic carries `RecordBatch` messages.
 |---|---|---|---|
 | 1 | `time_synced` | bool | True: every `board_time_ms` in this batch is Unix epoch ms. False: milliseconds since boot. |
 | 2 | `records` | repeated Record | Records in the order the board produced them. Up to 12. |
+| 3 | `first_rseq` | uint32 | 1.1, acked delivery only: `rseq` of the first record. The others follow without gaps. Never 0. |
+| 4 | `backlog` | bool | 1.1, acked delivery only: the records were stored before this connection's `Hello` (catch-up), not live. |
 
 `Record` is a oneof: `ap` (1), `client` (2), `probe` (3), `ble` (4), `gps` (5).
+
+Without acked delivery the board leaves fields 3 and 4 unset, so a 1.0 app
+sees exactly the bytes a 1.0 board sends.
+
+### Acked delivery and resume (protocol 1.1)
+
+In protocol 1.0 a record leaves the board when the BLE stack accepts its
+notification, so records in flight when the link drops are lost and the phone
+cannot count them. Acked delivery keeps every record until the phone
+acknowledges it, resends what a dropout cost, numbers records so the phone
+counts exact losses, and sends new records before a backlog so the phone's
+live view stays live while it catches up.
+
+**Turning it on.** The phone sets `Hello.records_ack`. A board that supports it
+answers `HelloResult.records_ack` true, and acked delivery is on for that
+connection until it ends or the phone sends another `Hello`. Otherwise the
+connection works exactly as in 1.0: records leave the ring when sent, oldest
+first, without `first_rseq`. A 1.0 board ignores the new `Hello` fields and
+answers without `records_ack`, so a 1.1 app falls back on its own.
+
+**Record stream and `rseq`.**
+
+- The board numbers every record it stores with `rseq`, a uint32 that starts at
+  1 and goes up by one for each stored record. A record dropped before it is
+  stored (it cannot be encoded or trimmed to fit) gets no number.
+- The numbers belong to a record stream named by `stream_id`: a random,
+  non-zero 32-bit value the board draws from its hardware random number
+  generator when the first phone connects after boot (before any phone can
+  see it). The stream lasts until the board restarts. `Start` and
+  `Stop` do not change it, so consecutive surveys continue one numbering and
+  a phone never loses its place by stopping and starting.
+- `rseq` never wraps. Before `next_rseq` would pass 4294967295 (16 days at
+  3000 records per second) the board starts a new stream: a new `stream_id`,
+  `rseq` from 1, and the old stream's stored records dropped and counted in
+  `dropped_records`. To the phone this looks like a restart, and it can happen
+  in the middle of a connection: see "New stream on a connection" below.
+- The stored records are exactly `first_available_rseq` to `next_rseq - 1`,
+  with no holes. Equal values mean nothing is stored. The ring only ever drops
+  its oldest records, so `first_available_rseq` only grows.
+
+The board reports `stream_id`, `first_available_rseq` and `next_rseq` in
+`BoardStatus` on every connection, and in `HelloResult` with acked delivery.
+
+**Resuming.** The phone saves, per board (by `BoardInfo.bt_address`), the
+`stream_id` it received and its acknowledged position `through` (below). In
+`Hello` it sends that `stream_id` and `resume_from_rseq = through + 1`, or 0
+and 0 when it has nothing saved. The board answers:
+
+| `Hello.stream_id` | `HelloResult.resume_rseq` |
+|---|---|
+| Equals the current stream | `resume_from_rseq`, raised to `first_available_rseq` and capped at `next_rseq` |
+| 0 or another stream | `first_available_rseq`: everything stored |
+
+When `HelloResult.stream_id` differs from the saved one, the board restarted:
+whatever the phone had not received from the old stream is gone, and the number
+is unknown. The phone reports an unknown loss, starts over for the new stream
+with `through = 0`, and counts the new stream's losses as below. When it is the
+same stream, nothing more is needed: losses show through
+`first_available_rseq`. A phone with nothing saved for the board (first
+pairing, an app upgraded from 1.0, a reinstall) sets `through =
+first_available_rseq - 1` and counts no loss: records the board freed before
+this phone ever saw its stream were not meant for it.
+
+A phone that only wants the stored records (for example from an idle board
+after an orphan stop) connects and sends `Hello`; it does not need `Start`.
+
+Another `Hello` on the same connection works like a reconnect: the board
+answers it the same way and starts a new backlog from the new resume point,
+with `L` taken again. A phone uses this to have unacknowledged records sent
+again on a link that stays up ("No survey running", below).
+
+**Live first.** The board sends Records on a connection only after it has
+answered a compatible `Hello` there. When it answers one with acked delivery it notes
+`L = next_rseq` and splits the connection's records in two:
+
+- **backlog:** `resume_rseq` to `L - 1`, the records stored before the `Hello`;
+- **live:** `L` and up, the records stored from then on.
+
+It sends live records first and backlog records whenever no live record is
+waiting. It batches live records as usual (holding a partly filled frame for
+up to about 100 ms), so backlog frames fill the gaps between bursts of live
+records. A batch holds records of one region only, marked by
+`RecordBatch.backlog`, and still splits where the time base changes.
+
+On one connection the phone can rely on this:
+
+1. A batch holds consecutive `rseq` values from `first_rseq`.
+2. Live batches arrive in increasing `rseq` order, and so do backlog batches.
+   The two kinds interleave in any order.
+3. Every backlog `rseq` is lower than every live `rseq`.
+4. The board sends every stored record from `resume_rseq` up and skips none,
+   except records the ring overwrites first (the phone learns of those from
+   `first_available_rseq`). A record stored at a larger MTU is trimmed again
+   rather than dropped (section 4); at an MTU of 185 or more that always
+   succeeds. A board that skipped a record anyway would leave a hole that
+   stops the phone's `through` until the ring overwrites past it. If the
+   board gives up on a Records notification (section 4), it sends those
+   records again on the same connection.
+5. A record can arrive more than once, for example a live record sent again as
+   backlog after a reconnect. The phone drops a record whose `rseq` it already
+   has.
+6. The board never reports a `first_available_rseq` above a record it has put
+   in a Records notification for an acked connection that it has not yet
+   handed to the BLE stack. The
+   stack sends a connection's notifications in the order it gets them, so
+   every record below a `first_available_rseq` the phone reads in Status has
+   either arrived already or is gone. The phone must therefore handle Status
+   and Records notifications in the order they arrive, on one queue.
+
+**What an ack means.** An acknowledgment says a record has been consumed: a
+running survey on the phone has taken it, a live screen has shown it (live
+records with no survey running, below), or the user has chosen to discard it
+("Skip", below). Arriving is not enough. A survey has taken a record once it
+is in that survey's own write path, the same path as the phone's other survey
+data; it need not be on disk yet. A phone killed in that short gap (up to one
+scan interval in Network Survey for Android) loses those records, as it loses
+its own data from the same seconds. A phone must never acknowledge a
+record only because it was received, because the board then frees the only
+other copy.
+
+**Acknowledging.** The phone keeps `through`: the highest `rseq` such that
+every record of the stream from 1 to `through` has been consumed or counted
+as lost. It sends `AckRecords` with the `stream_id` and `through_rseq =
+through`:
+
+- about once a second while `through` has moved since the last ack;
+- right away when a drain after `Stop` finishes or is skipped (below), so the
+  board can free its storage before the phone disconnects.
+
+**No survey running.** With no survey on the phone, only a live screen (for
+example a live Wi-Fi view) can consume records, and it consumes only live
+ones:
+
+- **Live records** (`backlog` false) are consumed by the live screen. The
+  phone adds them to its received `rseq` values, and they are acknowledged as
+  soon as `through` reaches them. They never go into a later survey.
+- **Backlog records** (`backlog` true, for example from a board whose survey
+  ended while it was out of range) are not consumed. They stay
+  unacknowledged on the board and go to the next survey, which stores them
+  with their original times. The phone either holds them in memory for that
+  survey, or drops them without recording their `rseq` values and, when the
+  survey starts, sends `Hello` again with `resume_from_rseq = through + 1`, so
+  the board sends everything unacknowledged again as backlog. The live
+  records among them are already recorded as received and are dropped as
+  duplicates, so only the held backlog reaches the survey.
+
+Acknowledgments stay contiguous, so while a held backlog sits below live
+records, `through` stops at the backlog and the live records stay stored on
+the board too. That is correct but uses storage: if the live screen runs long
+enough to fill the ring, the board overwrites the oldest records, which are
+the held backlog, and the phone counts them as lost. A phone that finds a held
+backlog with no survey running (backlog batches arrive, or `backlog_bytes`
+stays above 0 with `state` `IDLE`) should tell the user and offer to save it
+into a survey or discard it (Skip). No code path may acknowledge records the
+board still holds that no survey or live screen consumed. The phone must keep
+its received `rseq` values for live records across an app restart, or those
+records reach the next survey as backlog.
+
+The board frees every stored record of that stream up to `through_rseq`,
+capped at `next_rseq - 1`, whether or not it has sent them yet: an ack beyond
+what was sent is how a phone discards records it chose to skip. It ignores an
+ack for another stream, from a connection without acked delivery, or from a
+connection that does not receive Records. It never answers `AckRecords`.
+
+Only the contiguous prefix is acknowledged. Live records that arrive ahead of
+an unfinished backlog stay stored on the board until the backlog below them is
+acknowledged. That keeps the board's state to a few numbers and costs no extra
+storage, since the ring frees from its oldest end anyway. If the link drops
+during a catch-up, those live records are sent again as backlog on the next
+connection and the phone drops the duplicates.
+
+**Counting losses.** A record is lost only when the ring overwrote it before
+the phone received it. Records discarded by Skip are not losses. Whenever the phone reads a `first_available_rseq`
+(`HelloResult` or `BoardStatus`) above `through + 1`, every `rseq` from
+`through + 1` to `first_available_rseq - 1` that it has not received is lost:
+it adds them to its loss count and sets `through = first_available_rseq - 1`,
+then moves `through` on over records it already holds above that.
+
+The phone's total loss with acked delivery is that `rseq` count plus the growth
+of `BoardStatus.dropped_unnumbered_records`: records that never got an `rseq`
+show up only there, and records that got one show up only as `rseq` gaps, so
+the two never overlap. It does not use `dropped_records`, which also counts
+overwritten records the phone had already received, and gaps in the frame
+sequence (section 4) do not count records either.
+
+**Stopping and draining.** `Stop` ends capture, not the stream: records stored
+before it keep flowing and stay stored until acknowledged. When the user stops
+a survey on a connection with acked delivery, the phone:
+
+1. sends `Stop` and keeps both the link and the survey's record storage open;
+2. stores late records in the survey being stopped, with their original times
+   and positions, and acknowledges them as usual;
+3. shows progress from `BoardStatus.backlog_bytes` (for example "Finishing:
+   120 KB left to send") with a "Skip" action;
+4. finishes when Status reports `state` `IDLE` and `backlog_bytes` 0 and
+   `through` has reached that Status's `next_rseq - 1`, then sends its last
+   ack and closes the survey.
+
+There is no fixed time limit. **Skip** acknowledges through `next_rseq - 1` of
+the latest Status, which discards the rest on purpose; the phone counts those
+records as discarded, not lost. A **stall** (no progress for about 15
+seconds) ends the drain without acknowledging the rest: those records stay on
+the board, which stays on to hold them (section 5), and the next survey gets
+them.
+
+**New stream on a connection.** The board can start a new stream while a
+connection is up (`rseq` would pass 4294967295). When it does, it sends a
+Status that carries the new `stream_id` before any Records of the new stream,
+so every batch the phone receives after that Status belongs to the new stream
+and every batch before it to the old one. The phone treats the new
+`stream_id` like a restart found at `Hello`: it reports an unknown loss for
+the old stream, sets `through = 0`, clears its received `rseq` values, resets
+its ack state (the last `through_rseq` it sent belongs to the old stream),
+saves the new stream, and applies `first_available_rseq` from that Status as
+usual. The acked delivery session goes on, with every record of the new
+stream live.
+
+**Example.** These values are in the fixtures `control_request_hello_acked`,
+`control_response_hello_acked`, `record_batch_backlog`, `record_batch_live`,
+`control_request_ack_records` and `board_status_acked`
+(`test/fixtures/proto/`). The phone saved stream `0x5EED1234` with
+`through = 1000`. While it was away the board stored records up to 1399 and
+its ring dropped records below 950.
+
+1. `Hello`: `records_ack`, `stream_id` `0x5EED1234`, `resume_from_rseq` 1001,
+   `location_window_s` 7200 (the fixture's value; current apps send 7199).
+2. `HelloResult`: `records_ack`, the same stream, `resume_rseq` 1001,
+   `first_available_rseq` 950, `next_rseq` 1400, `orphan_max_s` 14400.
+   Nothing is lost (950 is not above 1001). Backlog is 1001 to 1399; live
+   starts at 1400.
+3. A live batch with `first_rseq` 1400 and one record, and a backlog batch
+   with `first_rseq` 1001, `backlog` true and two records (1001 and 1002),
+   arrive in either order.
+4. After backlog records up to 1012 the phone sends `AckRecords` with
+   `through_rseq` 1012. It holds 1400 as well, but cannot acknowledge it yet.
+5. Status: `first_available_rseq` 1013 (the board freed up to 1012),
+   `next_rseq` 1420, `backlog_bytes` 30720, `conn_interval_us` 15000.
+
+Had `HelloResult.first_available_rseq` been 1100, records 1001 to 1099 would be
+lost: the phone counts 99, sets `through` to 1099, and the backlog starts at
+`resume_rseq` 1100.
 
 **Building batches.** The board should encode record by record: measure each
 `Record` (with nanopb, `pb_get_encoded_size`), trim it if needed (section 4),
@@ -835,6 +1244,12 @@ the proto file. The board reports it in the advertising data (major only),
   field's meaning, type or number, or changing the GATT layout or framing. The
   app and board only work together when their majors match.
 - Field and enum numbers are never reused. A removed field becomes `reserved`.
+  Numbers set aside for a planned minor version are `reserved` too, with a
+  comment naming the field: `BoardInfo` 12, `Hello` 5 and `HelloResult` 7 are
+  kept for the Records codecs of protocol 1.2.
+- Each side checks for a feature by its own flag where there is one, not by the
+  peer's minor version. For acked delivery that is `Hello.records_ack` and
+  `HelloResult.records_ack`.
 - **Frozen across majors:** everything an app needs to identify, version-check
   and update any board, whatever their versions:
   - the advertised NS Board Service UUID and the manufacturer data layout
@@ -847,7 +1262,10 @@ the proto file. The board reports it in the advertising data (major only),
     oneof numbers of the frozen payloads)
   - `ResultCode` and `OtaAckStatus` values
   - `Hello`, `HelloResult`, `Ping`, `PingResult`, `ForgetBonds`, `OtaBegin`,
-    `OtaBeginResult`, `OtaEnd`, `OtaAbort`, `OtaAck` and the OTA chunk format
+    `OtaBeginResult`, `OtaEnd`, `OtaAbort`, `OtaAck` and the OTA chunk format.
+    For `Hello` and `HelloResult` this covers the fields of protocol 1.0
+    (`Hello` 1 to 3, `HelloResult` 1 to 5); the fields 1.1 added are not
+    frozen.
 
 ## 12. Size limits
 
@@ -939,6 +1357,22 @@ seq    len ControlResponse
 
 ```
 02 01  05  08 80 20 10 01
+```
+
+**AckRecords** (Control write, not framed, never answered): `request_id` 0,
+`stream_id` `0x5EED1234`, `through_rseq` 1012. `stream_id` is a fixed32, so
+its bytes are little-endian.
+
+```
+6a 08 0d 34 12 ed 5e 10 f4 07
+```
+
+**Hello asking for acked delivery** (Control write): `request_id` 1, protocol
+1.1, `app_version` "1.1.0", `records_ack`, `stream_id` `0x5EED1234`,
+`resume_from_rseq` 1001, `location_window_s` 7200.
+
+```
+08 01 12 18 08 01 10 01 1a 05 31 2e 31 2e 30 20 01 35 34 12 ed 5e 38 e9 07 40 a0 38
 ```
 
 **OTA chunk** (OTA write): 4 bytes at offset 4096.

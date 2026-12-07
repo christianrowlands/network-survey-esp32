@@ -50,7 +50,11 @@ void pairing_cmds_on_button(ui_button_event_t event)
         gatt_server_forget_bonds(0);
         break;
     case UI_BUTTON_SHORT_PRESS:
-        break;
+    case UI_BUTTON_PRESSED:
+    case UI_BUTTON_NEXT:
+    case UI_BUTTON_NEXT_PRESSED:
+    case UI_BUTTON_NEXT_RELEASED:
+        break;  // the screen's and the power button's (display.c)
     }
 }
 

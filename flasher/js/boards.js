@@ -35,6 +35,21 @@ export const BOARDS = [
     ledColor: "yellow",
   },
   {
+    id: "lilygo-tdisplay-c5",
+    name: "LILYGO T-Display C5",
+    shortName: "T-Display C5",
+    chipFamily: "ESP32-C5",
+    bands: "2.4 and 5 GHz",
+    flashMB: 16,
+    tested: false,
+    // No drawing of its own yet: boardArt falls back to the DevKit.
+    note: "Has a screen and a battery charger. Takes an optional GPS module on its Qwiic UART connector.",
+    resetButton: "the side reset button",
+    downloadMode: "With the screen facing you and the USB-C port at the bottom, hold BOOT (the front button right of the USB-C port), press and release the reset button on the side, then release BOOT.",
+    // No status LED: the screen shows "Ready to pair" instead.
+    led: false,
+  },
+  {
     id: "esp32c6-devkitc1",
     name: "Espressif ESP32-C6-DevKitC-1",
     shortName: "ESP32-C6-DevKitC-1",
@@ -77,6 +92,12 @@ export function resetButton(board) {
 // The pairing cue: a fast blink, cyan on the RGB LED of the DevKits.
 export function ledColor(board) {
   return board?.ledColor ?? "cyan";
+}
+
+// False for a board without a status LED, whose screen shows "Ready to pair"
+// as its pairing cue instead.
+export function hasLed(board) {
+  return board?.led !== false;
 }
 
 export function manifestUrl(board) {

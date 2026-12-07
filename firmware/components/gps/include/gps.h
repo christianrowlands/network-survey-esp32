@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "ns_board.pb.h"
@@ -25,3 +26,7 @@ void gps_set_active(bool active);
 
 // NOT_PRESENT, NO_FIX, or FIX when a fix arrived in the last 3 seconds.
 ns_board_v1_GpsState gps_state(void);
+
+// Satellites in use (GGA field 7) from a GGA in the last 3 seconds; 0 when
+// unknown or there is no GPS. Any task.
+uint8_t gps_satellites(void);

@@ -1,0 +1,41 @@
+menu "NS Scout link"
+
+    config NS_LINK_RING_PSRAM_KB
+        int "Largest record ring in PSRAM (KiB)"
+        range 1024 7168
+        default 4096
+        help
+            The record ring holds records while no phone takes them. At boot
+            the board tries this size in PSRAM, then each whole MiB below it
+            down to 1 MiB, and only then a 24 KiB ring in internal RAM. 4 MiB
+            holds about 9 minutes of dense driving with BLE on (7.5 KB/s), and
+            hours of sparse capture. With acked delivery records stay until
+            the phone acknowledges them.
+
+    config NS_LINK_PSRAM_RESERVE_KB
+        int "PSRAM left free after the record ring (KiB)"
+        range 0 4096
+        default 1024
+        help
+            A ring size is only tried if at least this much PSRAM stays free
+            after it. The screen, the BLE sniffer and OTA allocate PSRAM after
+            the link starts: the heard sets (128 KiB), LVGL objects (tens of
+            KiB), the BLE advertiser table (about 13 KiB) and the OTA queue
+            (18 KiB), about 0.3 MiB in all. 1 MiB covers that three times over
+            and leaves room for a compressor state (about 164 KiB) later.
+
+    config NS_ORPHAN_MAX_MIN
+        int "Longest survey with no phone (minutes)"
+        range 5 1440
+        default 240
+        help
+            The hard limit of the orphan policy (docs/protocol.md section 5),
+            reported to the phone as HelloResult.orphan_max_s. When the last
+            phone uses acked delivery and gave a location window, a board that
+            loses its phone keeps surveying until the oldest unacknowledged
+            record reaches that window (skipped on boards with GPS), its
+            storage would overwrite unacknowledged records, or this much time
+            has passed since the phone left. Phones without acked delivery
+            keep the 5 minute rule.
+
+endmenu

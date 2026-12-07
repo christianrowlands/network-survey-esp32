@@ -10,6 +10,9 @@ static const uint8_t CH_5G[] = {
 };
 #define CH_24_LAST 13  // The board's receive-only country config enables 1 to 13
 
+_Static_assert(sizeof(CH_5G) == CP_INDEX_5_COUNT, "CP_INDEX_5_COUNT must match CH_5G");
+_Static_assert(CH_24_LAST == CP_INDEX_24_COUNT, "CP_INDEX_24_COUNT must match CH_24_LAST");
+
 static bool is_24(uint32_t ch) { return ch >= 1 && ch <= CH_24_LAST; }
 
 static bool is_5(uint32_t ch)
@@ -155,4 +158,17 @@ void channel_planner_report(channel_planner_t *p, uint8_t channel, uint32_t ap_c
     }
     p->hist[i][p->hist_pos[i]] = (uint8_t)(ap_count > 255 ? 255 : ap_count);
     p->hist_pos[i] = (uint8_t)((p->hist_pos[i] + 1) % CP_HISTORY);
+}
+
+int channel_planner_index(uint32_t channel)
+{
+    if (is_24(channel)) {
+        return (int)channel - 1;
+    }
+    for (size_t i = 0; i < sizeof(CH_5G); i++) {
+        if (CH_5G[i] == channel) {
+            return CP_INDEX_24_COUNT + (int)i;
+        }
+    }
+    return -1;
 }

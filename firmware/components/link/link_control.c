@@ -1,11 +1,12 @@
-// Control commands (docs/protocol.md section 6) and the survey state: Hello
-// compatibility gate, SetTime, Configure, Start/Stop, Ping, and hand-off of
-// pairing and OTA commands to the modules that register for them.
+// Control commands (docs/protocol.md section 6) and the survey state: the
+// Hello compatibility gate, SetTime, Configure, Start/Stop, Ping, AckRecords,
+// the stop reason, and hand-off of pairing and OTA commands to the modules
+// that register for them. Hello itself and the orphan policy are in
+// link_session.c.
 
 #include <string.h>
 
 #include "board.h"
-#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -15,8 +16,6 @@
 
 static const char *TAG = "control";
 
-// A board left without a bonded phone stops surveying after this long.
-#define ORPHAN_STOP_MS (5 * 60 * 1000)
 // SetTime values outside 2001 to 2100 are not a phone clock.
 #define MIN_UNIX_MS 1000000000000ULL
 #define MAX_UNIX_MS 4102444800000ULL
@@ -26,7 +25,6 @@ static const char *TAG = "control";
 #define RC_INVALID_ARGUMENT ns_board_v1_ResultCode_RESULT_CODE_INVALID_ARGUMENT
 #define RC_INVALID_STATE ns_board_v1_ResultCode_RESULT_CODE_INVALID_STATE
 #define RC_UNSUPPORTED ns_board_v1_ResultCode_RESULT_CODE_UNSUPPORTED
-#define RC_INCOMPATIBLE ns_board_v1_ResultCode_RESULT_CODE_INCOMPATIBLE
 
 // Commands that belong to other modules, by ControlRequest oneof tag.
 #define FIRST_EXT_TAG ns_board_v1_ControlRequest_enter_pairing_mode_tag
@@ -40,8 +38,8 @@ static volatile ns_board_v1_BoardState s_state = ns_board_v1_BoardState_BOARD_ST
 static const link_survey_ops_t *s_ops;
 static link_status_hook_t s_status_hook;
 static link_command_handler_t s_handlers[LAST_EXT_TAG - FIRST_EXT_TAG + 1];
-static bool (*s_hello_confirm)(void);
-static int64_t s_orphan_since_ms = -1;
+static volatile bool s_shutting_down;  // soft-off: no new survey or update
+static volatile ns_board_v1_StopReason s_stop_reason;
 
 static void default_config(ns_board_v1_Configure *cfg)
 {
@@ -81,11 +79,6 @@ bool link_control_raw_enabled(void)
     return s_config.raw_frames && s_state == ns_board_v1_BoardState_BOARD_STATE_SURVEYING;
 }
 
-void link_set_hello_confirm_hook(bool (*confirm)(void))
-{
-    s_hello_confirm = confirm;
-}
-
 void link_set_command_handler(pb_size_t command_tag, link_command_handler_t handler)
 {
     if (command_tag >= FIRST_EXT_TAG && command_tag <= LAST_EXT_TAG) {
@@ -101,31 +94,48 @@ static void stop_survey(void)
     s_state = ns_board_v1_BoardState_BOARD_STATE_IDLE;
 }
 
+void link_control_stop(ns_board_v1_StopReason reason)
+{
+    if (s_state == ns_board_v1_BoardState_BOARD_STATE_SURVEYING) {
+        stop_survey();
+        s_stop_reason = reason;
+        link_status_changed();
+    }
+}
+
+ns_board_v1_StopReason link_control_stop_reason(void)
+{
+    return s_stop_reason;
+}
+
+void link_control_begin_shutdown(void)
+{
+    s_shutting_down = true;
+    if (s_state == ns_board_v1_BoardState_BOARD_STATE_SURVEYING) {
+        stop_survey();
+        ESP_LOGI(TAG, "survey stopped: turning off");
+    }
+}
+
+void link_control_set_off(void)
+{
+    s_state = ns_board_v1_BoardState_BOARD_STATE_OFF;
+}
+
 void link_set_ota_active(bool active)
 {
+    if (s_shutting_down) {
+        // The update dies with the deep sleep; the state stays OFF.
+        link_status_changed();
+        return;
+    }
     if (active) {
-        if (s_state == ns_board_v1_BoardState_BOARD_STATE_SURVEYING) {
-            stop_survey();
-        }
+        link_control_stop(ns_board_v1_StopReason_STOP_REASON_OTA);
         s_state = ns_board_v1_BoardState_BOARD_STATE_OTA;
     } else if (s_state == ns_board_v1_BoardState_BOARD_STATE_OTA) {
         s_state = ns_board_v1_BoardState_BOARD_STATE_IDLE;
     }
     link_status_changed();
-}
-
-void link_control_tick(bool bonded_phone_connected)
-{
-    int64_t now = (int64_t)link_mono_ms();
-    if (bonded_phone_connected || s_state != ns_board_v1_BoardState_BOARD_STATE_SURVEYING) {
-        s_orphan_since_ms = -1;
-    } else if (s_orphan_since_ms < 0) {
-        s_orphan_since_ms = now;
-    } else if (now - s_orphan_since_ms >= ORPHAN_STOP_MS) {
-        ESP_LOGW(TAG, "no phone for 5 minutes, stopping the survey");
-        stop_survey();
-        s_orphan_since_ms = -1;
-    }
 }
 
 void link_control_fill_status(ns_board_v1_BoardStatus *st)
@@ -146,6 +156,7 @@ void link_control_fill_status(ns_board_v1_BoardStatus *st)
     }
     st->pairing_mode = gatt_server_pairable();
     st->bond_count = (uint32_t)gatt_server_bond_count();
+    st->stop_reason = s_stop_reason;
     if (s_status_hook != NULL) {
         s_status_hook(st);
     }
@@ -158,23 +169,6 @@ static void fail(ns_board_v1_ControlResponse *resp, ns_board_v1_ResultCode code,
 {
     resp->result = code;
     strlcpy(resp->message, msg, sizeof(resp->message));
-}
-
-static void on_hello(const ns_board_v1_Hello *hello, bool *hello_ok, ns_board_v1_ControlResponse *resp)
-{
-    ns_board_v1_HelloResult *r = &resp->payload.hello;
-    resp->which_payload = ns_board_v1_ControlResponse_hello_tag;
-    r->protocol_major = ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MAJOR;
-    r->protocol_minor = ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MINOR;
-    r->compatible = hello->protocol_major == ns_board_v1_ProtocolVersion_PROTOCOL_VERSION_MAJOR;
-    strlcpy(r->firmware_version, esp_app_get_description()->version, sizeof(r->firmware_version));
-    if (r->compatible && s_hello_confirm != NULL) {
-        r->ota_image_confirmed = s_hello_confirm();
-    }
-    *hello_ok = r->compatible;
-    resp->result = r->compatible ? RC_OK : RC_INCOMPATIBLE;
-    ESP_LOGI(TAG, "Hello from app %s, protocol %u.%u: %s", hello->app_version, (unsigned)hello->protocol_major,
-             (unsigned)hello->protocol_minor, r->compatible ? "compatible" : "incompatible");
 }
 
 static void on_set_time(const ns_board_v1_SetTime *t, ns_board_v1_ControlResponse *resp)
@@ -213,6 +207,10 @@ static ns_board_v1_ResultCode apply(const ns_board_v1_Configure *cfg, ns_board_v
 
 static void on_configure(const ns_board_v1_Configure *cfg, ns_board_v1_ControlResponse *resp)
 {
+    if (s_shutting_down) {
+        fail(resp, RC_INVALID_STATE, "turning off");
+        return;
+    }
     if (s_state == ns_board_v1_BoardState_BOARD_STATE_OTA) {
         fail(resp, RC_INVALID_STATE, "firmware update in progress");
         return;
@@ -240,6 +238,10 @@ static void on_configure(const ns_board_v1_Configure *cfg, ns_board_v1_ControlRe
 
 static void on_start(ns_board_v1_ControlResponse *resp)
 {
+    if (s_shutting_down) {
+        fail(resp, RC_INVALID_STATE, "turning off");
+        return;
+    }
     if (s_state == ns_board_v1_BoardState_BOARD_STATE_OTA) {
         fail(resp, RC_INVALID_STATE, "firmware update in progress");
         return;
@@ -264,6 +266,8 @@ static void on_start(ns_board_v1_ControlResponse *resp)
         return;
     }
     s_state = ns_board_v1_BoardState_BOARD_STATE_SURVEYING;
+    s_stop_reason = ns_board_v1_StopReason_STOP_REASON_NONE;
+    link_sink_reset_sent();
     resp->result = RC_OK;
     ESP_LOGI(TAG, "survey started");
 }
@@ -271,7 +275,7 @@ static void on_start(ns_board_v1_ControlResponse *resp)
 static void on_stop(ns_board_v1_ControlResponse *resp)
 {
     if (s_state == ns_board_v1_BoardState_BOARD_STATE_SURVEYING) {
-        stop_survey();
+        link_control_stop(ns_board_v1_StopReason_STOP_REASON_STOP);
         ESP_LOGI(TAG, "survey stopped");
     }
     resp->result = RC_OK;
@@ -321,7 +325,7 @@ static uint32_t salvage_request_id(const uint8_t *data, size_t len)
     return 0;
 }
 
-void link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, size_t len,
+bool link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, size_t len,
                          ns_board_v1_ControlResponse *resp)
 {
     static ns_board_v1_ControlRequest req;
@@ -332,21 +336,27 @@ void link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, siz
         resp->request_id = salvage_request_id(data, len);
         fail(resp, RC_INVALID_ARGUMENT, PB_GET_ERROR(&is));
         ESP_LOGW(TAG, "request %u does not decode: %s", (unsigned)resp->request_id, PB_GET_ERROR(&is));
-        return;
+        return true;
     }
     resp->request_id = req.request_id;
     pb_size_t cmd = req.which_command;
+    if (cmd == ns_board_v1_ControlRequest_ack_records_tag) {
+        // Never answered, in any state (protocol.md section 6). Ignored
+        // unless conn has acked delivery, which needs a compatible Hello.
+        link_sink_ack(conn, &req.command.ack_records);
+        return false;
+    }
     if (cmd == 0) {
         fail(resp, RC_UNSUPPORTED, "unknown command");
-        return;
+        return true;
     }
     if (!*hello_ok && !frozen_command(cmd)) {
         fail(resp, RC_INVALID_STATE, "send Hello first");
-        return;
+        return true;
     }
     switch (cmd) {
     case ns_board_v1_ControlRequest_hello_tag:
-        on_hello(&req.command.hello, hello_ok, resp);
+        link_session_hello(conn, &req.command.hello, hello_ok, resp);
         break;
     case ns_board_v1_ControlRequest_set_time_tag:
         on_set_time(&req.command.set_time, resp);
@@ -371,4 +381,5 @@ void link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, siz
         }
         break;
     }
+    return true;
 }

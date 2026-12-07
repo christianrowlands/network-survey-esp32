@@ -2,9 +2,13 @@
 
 #include <string.h>
 
-// RecordBatch field tags: time_synced (1, varint) and records (2, bytes).
+// RecordBatch field tags: time_synced (1, varint), records (2, bytes),
+// first_rseq (3, varint) and backlog (4, varint). The board writes them in
+// field order, as nanopb does.
 #define TAG_TIME_SYNCED 0x08
 #define TAG_RECORDS 0x12
+#define TAG_FIRST_RSEQ 0x18
+#define TAG_BACKLOG 0x20
 // A batch never exceeds LINK_FRAME_MAX, so its length takes at most 2 bytes.
 #define BATCH_LEN_RESERVE 2
 #define BATCH_START (LINK_FRAME_HEADER + BATCH_LEN_RESERVE)
@@ -94,12 +98,22 @@ void link_batch_init(link_batch_t *b, uint8_t *buf, size_t max_payload, uint16_t
     b->batch_len = 0;
     b->count = 0;
     b->time_synced = time_synced;
+    b->first_rseq = 0;
+    b->backlog = false;
+    b->rseq_len = 0;
     put_seq(buf, seq);
     if (time_synced) {
         buf[BATCH_START] = TAG_TIME_SYNCED;
         buf[BATCH_START + 1] = 1;
         b->batch_len = 2;
     }
+}
+
+void link_batch_set_rseq(link_batch_t *b, uint32_t first_rseq, bool backlog)
+{
+    b->first_rseq = first_rseq;
+    b->backlog = backlog;
+    b->rseq_len = first_rseq != 0 ? 1 + link_varint_size(first_rseq) + (backlog ? 2 : 0) : 0;
 }
 
 size_t link_batch_record_cost(size_t len)
@@ -109,7 +123,8 @@ size_t link_batch_record_cost(size_t len)
 
 bool link_batch_can_add(const link_batch_t *b, size_t len)
 {
-    return b->count < LINK_BATCH_MAX_RECORDS && batch_fits(b->cap, b->batch_len + link_batch_record_cost(len));
+    return b->count < LINK_BATCH_MAX_RECORDS &&
+           batch_fits(b->cap, b->batch_len + link_batch_record_cost(len) + b->rseq_len);
 }
 
 bool link_batch_add(link_batch_t *b, const uint8_t *record, size_t len)
@@ -132,6 +147,16 @@ size_t link_batch_finish(link_batch_t *b)
     if (b->count == 0) {
         return 0;
     }
+    if (b->rseq_len > 0) {  // can_add kept room for these
+        uint8_t *p = b->buf + BATCH_START + b->batch_len;
+        *p++ = TAG_FIRST_RSEQ;
+        p += link_varint_write(p, b->first_rseq);
+        if (b->backlog) {
+            *p++ = TAG_BACKLOG;
+            *p = 1;
+        }
+        b->batch_len += b->rseq_len;
+    }
     size_t vlen = link_varint_size((uint32_t)b->batch_len);
     uint8_t *start = b->buf + LINK_FRAME_HEADER;
     if (vlen < BATCH_LEN_RESERVE) {
@@ -143,12 +168,13 @@ size_t link_batch_finish(link_batch_t *b)
 
 size_t link_batch_max_record(size_t max_payload)
 {
-    // Worst case: time_synced present (2 bytes) plus the records tag.
-    if (max_payload <= BATCH_START + 4) {
+    // Worst case: time_synced present (2 bytes), the records tag, and the
+    // largest first_rseq and backlog.
+    if (max_payload <= BATCH_START + 4 + LINK_BATCH_RSEQ_RESERVE) {
         return 0;
     }
-    size_t size = max_payload - BATCH_START - 4;
-    while (size > 0 && !batch_fits(max_payload, 2 + link_batch_record_cost(size))) {
+    size_t size = max_payload - BATCH_START - 4 - LINK_BATCH_RSEQ_RESERVE;
+    while (size > 0 && !batch_fits(max_payload, 2 + link_batch_record_cost(size) + LINK_BATCH_RSEQ_RESERVE)) {
         size--;
     }
     return size;

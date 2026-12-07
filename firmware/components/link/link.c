@@ -1,7 +1,7 @@
 // The link task: sends Control indications, Status and Records/Raw
-// notifications. It owns all per-connection state; the GATT callbacks in
-// link_gatt.c only post events or fill Control request slots, so no lock is
-// held while calling into NimBLE.
+// notifications (the data path is in link_send.c). It owns all
+// per-connection state; the GATT callbacks in link_gatt.c only post events or
+// fill Control request slots, so no lock is held while calling into NimBLE.
 
 #include <string.h>
 
@@ -12,25 +12,22 @@
 #include "host/ble_hs.h"
 #include "link_frame.h"
 #include "link_internal.h"
+#include "link_shut.h"
 #include "pb_encode.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "link";
 
 #define TICK_MS 20
-// Records and Raw wait for at least the protocol's minimum MTU.
-#define MIN_DATA_MTU 185
+// While frames are waiting for buffers: one FreeRTOS tick (10 ms at 100 Hz).
+// NimBLE has no transmit-complete event for notifications (BLE_GAP_EVENT_
+// NOTIFY_TX fires inside the send call), so the task polls, sooner when busy.
+#define BUSY_WAIT_TICKS 1
 // A Control indication without a confirmation event for this long is
 // considered lost (the ATT timeout is 30 s).
 #define INDICATE_TIMEOUT_MS 35000
 #define STATUS_PERIOD_MS 1000
 #define MAX_PEERS CONFIG_BT_NIMBLE_MAX_CONNECTIONS
-// Frames sent per tick and characteristic. Records and Raw stop while fewer
-// than half the NimBLE buffers are free: that keeps buffers for Status and
-// Control (protocol.md: they take priority) and bounds how long they queue
-// behind records (measured on a C5 at saturation: about 0.25 s).
-#define FRAMES_PER_TICK 8
-#define TX_RESERVE ((CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT + CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT) / 2)
 
 typedef struct {
     bool in_use;
@@ -44,21 +41,13 @@ typedef struct {
     uint8_t ctl_frame[LINK_FRAME_MAX];
 } peer_t;
 
-// A frame built from a ring, kept until the stack accepts it.
-typedef struct {
-    uint8_t buf[LINK_FRAME_MAX];
-    size_t len;
-    int count;       // records or raw frames in it
-    bool stamped;    // has a sequence number of the current subscription
-    uint16_t owner;  // connection that stamped it
-} pending_t;
-
 static peer_t s_peers[MAX_PEERS];
-static pending_t s_rec_pending;
-static pending_t s_raw_pending;
 static volatile bool s_status_due;
 static int64_t s_last_status_ms;
 static uint32_t s_records_per_sec;
+static TaskHandle_t s_task;
+
+static link_shut_t s_shut;  // soft-off (link_shutdown), link_shut.h
 
 void link_status_changed(void)
 {
@@ -78,33 +67,21 @@ static peer_t *find_peer(uint16_t conn)
     return NULL;
 }
 
-// The connection that receives Records and Raw: the first one past a
-// compatible Hello that is subscribed.
+// The connection that receives Records and Raw: the one with acked delivery
+// if it is subscribed, else the first one past a compatible Hello that is.
 static peer_t *data_peer(gatt_chr_t chr)
 {
+    peer_t *first = NULL;
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &s_peers[i];
         if (p->in_use && p->hello_ok && p->subscribed[chr]) {
-            return p;
+            if (link_sink_session_acked(p->conn)) {
+                return p;
+            }
+            first = first != NULL ? first : p;
         }
     }
-    return NULL;
-}
-
-static bool soft_error(int rc)
-{
-    return rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY || rc == BLE_HS_ESTALLED;
-}
-
-// A kept frame gets a new number from the next subscription.
-static void unstamp(uint16_t conn, gatt_chr_t chr)
-{
-    if (s_rec_pending.owner == conn && (chr == GATT_CHR_RECORDS || chr == GATT_CHR_COUNT)) {
-        s_rec_pending.stamped = false;
-    }
-    if (s_raw_pending.owner == conn && (chr == GATT_CHR_RAW || chr == GATT_CHR_COUNT)) {
-        s_raw_pending.stamped = false;
-    }
+    return first;
 }
 
 static void handle_event(const link_event_t *ev)
@@ -127,14 +104,16 @@ static void handle_event(const link_event_t *ev)
         if (p != NULL) {
             p->in_use = false;
         }
-        unstamp(ev->conn, GATT_CHR_COUNT);
+        link_sink_session_end(ev->conn);
+        link_send_unstamp(ev->conn, GATT_CHR_COUNT);
+        link_conn_on_disconnect(ev->conn);
         break;
     case LINK_EV_SUBSCRIBED:
         if (p != NULL && ev->chr < GATT_CHR_COUNT) {
             p->subscribed[ev->chr] = ev->enabled;
             if (ev->enabled) {
                 link_seq_reset(&p->seq[ev->chr]);
-                unstamp(ev->conn, (gatt_chr_t)ev->chr);
+                link_send_unstamp(ev->conn, (gatt_chr_t)ev->chr);
                 if (ev->chr == GATT_CHR_STATUS) {
                     s_status_due = true;
                 }
@@ -148,6 +127,9 @@ static void handle_event(const link_event_t *ev)
                 ESP_LOGW(TAG, "Control indication failed: %d", ev->status);
             }
         }
+        break;
+    case LINK_EV_CONN_UPDATE:
+        link_conn_on_update(ev->conn, ev->status);
         break;
     case LINK_EV_OTA_ACK:
         if (p != NULL && p->subscribed[GATT_CHR_OTA]) {
@@ -211,7 +193,9 @@ static void service_control(void)
                 continue;
             }
             static ns_board_v1_ControlResponse resp;
-            link_control_handle(p->conn, &p->hello_ok, req, len, &resp);
+            if (!link_control_handle(p->conn, &p->hello_ok, req, len, &resp)) {
+                continue;  // AckRecords: never answered
+            }
             if (!p->subscribed[GATT_CHR_CONTROL]) {
                 ESP_LOGW(TAG, "request %u: Control indications are off, no response", (unsigned)resp.request_id);
                 continue;
@@ -226,7 +210,7 @@ static void service_control(void)
             p->indicating = true;
             p->indicated_ms = (int64_t)link_mono_ms();
             p->ctl_len = 0;
-        } else if (!soft_error(rc)) {
+        } else if (!link_soft_error(rc)) {
             ESP_LOGW(TAG, "Control response dropped: %d", rc);
             p->ctl_len = 0;
         }
@@ -246,6 +230,7 @@ static void send_status(void)
     }
     s_status_due = false;
     if (!any) {
+        link_sink_stream_announced(0);
         return;  // also keeps NimBLE calls away until a phone is connected
     }
     static ns_board_v1_BoardStatus st;
@@ -253,89 +238,34 @@ static void send_status(void)
     link_control_fill_status(&st);
     link_sink_fill_status(&st);
     st.records_per_sec = s_records_per_sec;
-
+    bool all_sent = true;
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &s_peers[i];
         if (!wants_status(p)) {
             continue;
         }
         st.mtu = gatt_server_mtu(p->conn);
+        st.conn_interval_us = link_conn_interval_us(p->conn);
         uint8_t msg[ns_board_v1_BoardStatus_size];
         pb_ostream_t os = pb_ostream_from_buffer(msg, sizeof(msg));
         uint8_t frame[LINK_FRAME_MAX];
         link_frame_t f;
         link_frame_init(&f, frame, link_frame_payload(st.mtu), p->seq[GATT_CHR_STATUS].next);
         if (!pb_encode(&os, ns_board_v1_BoardStatus_fields, &st) || !link_frame_add(&f, msg, os.bytes_written)) {
+            all_sent = false;
             continue;  // MTU not exchanged yet
         }
         int rc = gatt_server_notify(p->conn, GATT_CHR_STATUS, frame, (uint16_t)f.len);
-        if (soft_error(rc)) {
+        if (link_soft_error(rc)) {
             s_status_due = true;  // not sent: try again, with the same number
+            all_sent = false;
         } else {
             link_seq_take(&p->seq[GATT_CHR_STATUS]);
         }
     }
-}
-
-// Sends frames from one ring. Returns false when it stopped early (stack
-// congestion), so lower priority traffic waits too.
-static bool drain(gatt_chr_t chr, pending_t *pend)
-{
-    peer_t *p = data_peer(chr);
-    if (p == NULL) {
-        return true;
+    if (all_sent) {
+        link_sink_stream_announced(st.stream_id);
     }
-    bool raw = chr == GATT_CHR_RAW;
-    uint16_t mtu = gatt_server_mtu(p->conn);
-    if (mtu < MIN_DATA_MTU) {
-        // MTU not exchanged yet, or the connection just went away (0): wait
-        // rather than discard records sized for a real MTU.
-        return true;
-    }
-    if (!raw) {
-        link_sink_set_fit_mtu(mtu);
-    }
-    if (pend->stamped && pend->owner != p->conn) {
-        pend->stamped = false;  // the data connection changed
-    }
-    size_t payload = link_frame_payload(mtu);
-    for (int i = 0; i < FRAMES_PER_TICK; i++) {
-        if (pend->len == 0) {
-            pend->len = raw ? link_sink_build_raw(pend->buf, payload, &pend->count)
-                            : link_sink_build_records(pend->buf, payload, &pend->count);
-            pend->stamped = false;
-            if (pend->len == 0) {
-                return true;
-            }
-        }
-        if (pend->len > payload) {  // built for a larger MTU before a reconnect
-            link_sink_count_lost(raw, (uint32_t)pend->count);
-            pend->len = 0;
-            continue;
-        }
-        if (gatt_server_tx_buffers_free() < TX_RESERVE) {
-            return false;
-        }
-        if (!pend->stamped) {
-            link_frame_set_seq(pend->buf, link_seq_take(&p->seq[chr]));
-            pend->stamped = true;
-            pend->owner = p->conn;
-        }
-        int rc = gatt_server_notify(p->conn, chr, pend->buf, (uint16_t)pend->len);
-        if (soft_error(rc)) {
-            return false;  // same frame and number next time
-        }
-        if (rc == BLE_HS_ENOTCONN) {
-            pend->stamped = false;  // keep it for the next subscription
-            return false;
-        }
-        if (rc != 0) {
-            ESP_LOGW(TAG, "chr %d frame dropped: %d", chr, rc);
-            link_sink_count_lost(raw, (uint32_t)pend->count);
-        }
-        pend->len = 0;
-    }
-    return true;
 }
 
 static bool any_bonded_peer(void)
@@ -358,7 +288,7 @@ static void service_status(void)
     if (now - s_last_status_ms >= STATUS_PERIOD_MS) {
         s_last_status_ms = now;
         s_records_per_sec = link_sink_take_produced();
-        link_control_tick(any_bonded_peer());
+        link_session_tick(any_bonded_peer());
         s_status_due = true;
     }
     ns_board_v1_BoardState state = link_board_state();
@@ -373,28 +303,79 @@ static void service_status(void)
     }
 }
 
+// Soft-off, link task (link_shut.h).
+static void service_shutdown(void)
+{
+    bool records_empty = link_send_records_idle();
+    switch (link_shut_step(&s_shut, (int64_t)link_mono_ms(), records_empty, data_peer(GATT_CHR_RECORDS) != NULL,
+                           s_status_due)) {
+    case LINK_SHUT_ACT_BEGIN:
+        link_control_begin_shutdown();
+        break;
+    case LINK_SHUT_ACT_SET_OFF:
+        link_control_set_off();  // service_status sends it on the change
+        break;
+    default:
+        break;
+    }
+}
+
+bool link_shutdown(uint32_t flush_ms)
+{
+    if (s_task == NULL) {
+        return false;  // the link never started: nothing to stop or send
+    }
+    link_shut_request(&s_shut, flush_ms);
+    int64_t give_up = (int64_t)link_mono_ms() + flush_ms + 1000;
+    while (!link_shut_done(&s_shut) && (int64_t)link_mono_ms() < give_up) {
+        vTaskDelay(pdMS_TO_TICKS(TICK_MS));
+    }
+    if (!link_shut_done(&s_shut)) {
+        ESP_LOGW(TAG, "turn-off Status not confirmed sent");
+    }
+    return link_shut_done(&s_shut) && s_shut.flushed;
+}
+
+static link_drain_t drain(gatt_chr_t chr)
+{
+    peer_t *p = data_peer(chr);
+    return p != NULL ? link_send_drain(chr, p->conn, &p->seq[chr]) : LINK_DRAIN_EMPTY;
+}
+
+// Records, then Raw only when Records is idle (Control and Status went
+// first). Returns true while frames are still waiting to go out.
+static bool service_data(void)
+{
+    link_sink_set_raw_listener(data_peer(GATT_CHR_RAW) != NULL);
+    link_drain_t rec = drain(GATT_CHR_RECORDS);
+    if (rec == LINK_DRAIN_CONGESTED || !link_send_records_idle()) {
+        return rec != LINK_DRAIN_EMPTY;
+    }
+    if (!link_control_raw_enabled()) {
+        link_send_drop_raw();
+        return false;
+    }
+    return drain(GATT_CHR_RAW) != LINK_DRAIN_EMPTY;
+}
+
 static void link_task(void *arg)
 {
     (void)arg;
+    TickType_t wait = pdMS_TO_TICKS(TICK_MS);
     for (;;) {
         link_event_t ev;
-        if (link_gatt_next_event(&ev, pdMS_TO_TICKS(TICK_MS))) {
+        if (link_gatt_next_event(&ev, wait)) {
             do {
                 handle_event(&ev);
             } while (link_gatt_next_event(&ev, 0));
         }
         service_control();
+        service_shutdown();
         service_status();
-        link_sink_set_raw_listener(data_peer(GATT_CHR_RAW) != NULL);
-        // Records before Raw: Raw only gets the link when Records is idle.
-        if (drain(GATT_CHR_RECORDS, &s_rec_pending) && s_rec_pending.len == 0 && link_sink_records_empty()) {
-            if (link_control_raw_enabled()) {
-                drain(GATT_CHR_RAW, &s_raw_pending);
-            } else {
-                link_sink_clear_raw();
-                s_raw_pending.len = 0;
-            }
-        }
+        bool busy = service_data();
+        peer_t *dp = data_peer(GATT_CHR_RECORDS);
+        link_conn_service(dp != NULL, dp != NULL ? dp->conn : 0);
+        wait = busy ? BUSY_WAIT_TICKS : pdMS_TO_TICKS(TICK_MS);
     }
 }
 
@@ -405,11 +386,12 @@ esp_err_t link_init(const link_survey_ops_t *ops, link_status_hook_t status_hook
     if (err != ESP_OK) {
         return err;
     }
+    link_conn_init();
     err = link_gatt_init();
     if (err != ESP_OK) {
         return err;
     }
-    if (xTaskCreate(link_task, "link", 6144, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(link_task, "link", 6144, NULL, 5, &s_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

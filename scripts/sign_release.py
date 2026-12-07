@@ -29,6 +29,7 @@ FORMAT = 1
 BOARDS = {
     "esp32c5-devkitc1": ("ESP32_C5_DEVKITC_1", "ESP32_C5", 0x17),
     "xiao-esp32c5": ("XIAO_ESP32_C5", "ESP32_C5", 0x17),
+    "lilygo-tdisplay-c5": ("LILYGO_T_DISPLAY_C5", "ESP32_C5", 0x17),
     "esp32c6-devkitc1": ("ESP32_C6_GENERIC", "ESP32_C6", 0x0D),
     "esp32s3-devkitc1": ("ESP32_S3_GENERIC", "ESP32_S3", 0x09),
     "esp32c3-devkitm1": ("ESP32_C3_GENERIC", "ESP32_C3", 0x05),

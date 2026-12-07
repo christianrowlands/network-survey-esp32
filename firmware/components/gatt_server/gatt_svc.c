@@ -216,9 +216,42 @@ uint16_t gatt_server_mtu(uint16_t conn)
     return ble_att_mtu(conn);
 }
 
+// The pool notifications draw from: the one an ATT packet's first block
+// comes from (ble_hs_mbuf_from_flat starts with ble_hs_mbuf_att_pkt and
+// appends blocks from the same pool). Found on first use, after the host
+// started; NULL until then or if no block could be taken.
+static struct os_mempool *volatile s_notify_pool;
+
+static struct os_mempool *notify_pool(void)
+{
+    if (s_notify_pool == NULL) {
+        struct os_mbuf *om = ble_hs_mbuf_att_pkt();
+        if (om != NULL) {
+            s_notify_pool = om->om_omp->omp_pool;
+            os_mbuf_free_chain(om);
+            ESP_LOGI(TAG, "notifications use an mbuf pool of %u blocks of %u bytes (%u msys blocks in all)",
+                     (unsigned)s_notify_pool->mp_num_blocks, (unsigned)s_notify_pool->mp_block_size,
+                     (unsigned)os_msys_count());
+        }
+    }
+    return s_notify_pool;
+}
+
 int gatt_server_tx_buffers_free(void)
 {
-    return os_msys_num_free();
+    struct os_mempool *pool = notify_pool();
+    return pool != NULL ? pool->mp_num_free : os_msys_num_free();
+}
+
+int gatt_server_tx_buffers_total(void)
+{
+    struct os_mempool *pool = notify_pool();
+    return pool != NULL ? pool->mp_num_blocks : os_msys_count();
+}
+
+bool gatt_server_tx_idle(void)
+{
+    return os_msys_num_free() >= os_msys_count();
 }
 
 void gatt_server_disconnect(uint16_t conn)

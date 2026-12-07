@@ -37,6 +37,8 @@ static bool s_started;
 static volatile bool s_pairable = true;  // cached for other tasks
 static volatile int s_bonds;
 static volatile uint32_t s_bonded_mask;  // bit per connection handle, for other tasks
+static volatile bool s_ready;  // bond count loaded (first host sync)
+static volatile uint32_t s_window_end_ms;  // low 32 bits of the window end, 0 when closed
 static uint32_t s_requests;
 static volatile uint16_t s_enter_conn;
 static struct ble_npl_event s_request_ev;
@@ -69,6 +71,12 @@ static void update_bonded_mask(void)
     s_bonded_mask = mask;
 }
 
+// Window end for other tasks (the 30 s extension happens in the tick).
+static void mirror_window(void)
+{
+    s_window_end_ms = s_policy.window ? (uint32_t)s_policy.window_end_ms | 1u : 0;
+}
+
 // Carries out a policy result: drops connections, updates the pairing gate,
 // the cached state and advertising, and tells main when pairable or the bond
 // count changed.
@@ -81,6 +89,7 @@ static void apply(const pp_out_t *out)
     bool pairable = pp_pairable(&s_policy);
     ble_hs_cfg.sm_sec_lvl = pairable ? 0 : 1;
     update_bonded_mask();
+    mirror_window();
     if (out->changed || pairable != s_pairable || s_policy.bonds != s_bonds) {
         s_pairable = pairable;
         s_bonds = s_policy.bonds;
@@ -282,6 +291,7 @@ static void on_tick(struct ble_npl_event *ev)
     if (out.changed || out.drop_count > 0) {
         apply(&out);
     }
+    mirror_window();
     ble_npl_callout_reset(&s_tick, ble_npl_time_ms_to_ticks32(TICK_MS));
 }
 
@@ -346,6 +356,7 @@ void pairing_on_sync(void)
     pp_init(&s_policy, CONFIG_BT_NIMBLE_MAX_BONDS, CONFIG_BT_NIMBLE_MAX_CONNECTIONS, count_bonds());
     pp_out_t out = {.changed = true};  // first report: LED and Status start from here
     apply(&out);
+    s_ready = true;
     ble_npl_callout_reset(&s_tick, ble_npl_time_ms_to_ticks32(TICK_MS));
     if (__atomic_load_n(&s_requests, __ATOMIC_ACQUIRE) != 0) {
         ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_request_ev);
@@ -394,6 +405,21 @@ void gatt_server_forget_bonds(uint32_t delay_ms)
     } else {
         ble_npl_callout_reset(&s_wipe_timer, ble_npl_time_ms_to_ticks32(delay_ms));
     }
+}
+
+bool gatt_server_ready(void)
+{
+    return s_ready;
+}
+
+uint32_t gatt_server_pairing_window_left_ms(void)
+{
+    uint32_t end = s_window_end_ms;
+    if (end == 0) {
+        return 0;
+    }
+    int32_t left = (int32_t)(end - (uint32_t)now_ms());
+    return left > 0 ? (uint32_t)left : 0;
 }
 
 bool gatt_server_pairable(void)

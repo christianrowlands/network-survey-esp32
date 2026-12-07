@@ -18,7 +18,7 @@ single-record batches in `../proto/record_*.bin`, re-encoded as `Record`.
 | `records_mtu185_frame1.bin` | Records | 0 | 149 | `RecordBatch` (synced): probe, ble. The sequence wrapped; no gap. |
 | `records_mtu185_frame2.bin` | Records | 1 | 65 | `RecordBatch` (synced): gps. |
 | `records_mtu517_seq9.bin` | Records | 9 | 360 | `RecordBatch` (not synced): ap, client, probe, ble, gps. Two-byte batch length. |
-| `records_exact_fit_mtu185_seq42.bin` | Records | 42 | 182 | `RecordBatch` (synced) with one 173-byte ap record (the largest that fits at MTU 185): exactly `ATT_MTU - 3` bytes. |
+| `records_exact_fit_mtu185_seq42.bin` | Records | 42 | 182 | Acked `RecordBatch` (synced, `first_rseq` 268435456, `backlog`) with one 165-byte ap record (the largest a board stores at MTU 185): exactly `ATT_MTU - 3` bytes, since `first_rseq` takes its longest (5-byte) varint. Protocol 1.0 boards used a 173-byte record without the rseq fields. |
 
 The three `records_mtu185_frame*` files are the frames the board sends for the
 five records in order at MTU 185, so they also show packing and sequence wrap.
