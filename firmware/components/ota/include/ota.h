@@ -1,7 +1,8 @@
 // Firmware update over BLE (docs/protocol.md section 10): OtaBegin, image
 // chunks on the OTA characteristic with OtaAck windowing, OtaEnd and OtaAbort.
 // The image goes to the inactive OTA slot; the board checks its SHA-256 and
-// format before switching to it. The Ed25519 signature is the app's job.
+// format before switching to it. Checking the release signatures (Ed25519 and
+// ML-DSA-87, docs/release-manifest.md) is the app's job.
 //
 // A new image boots pending verification (bootloader rollback). It is
 // confirmed by a compatible Hello while the self-test passes, or by the

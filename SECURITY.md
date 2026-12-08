@@ -45,21 +45,25 @@ in; keep pairing windows short and in places you trust. The full rules are in
 
 **Firmware signing.**
 
-- Official releases are signed with an Ed25519 key. The private key is held
-  only as a CI secret and never stored in a repository.
-- Each release has a signed manifest and a signature for every image
-  ([`docs/release-manifest.md`](docs/release-manifest.md)). The Network Survey
-  apps for iPhone and Android verify both against the public keys built into
-  them before they send an image to the board. They refuse a release below the
-  `min_version` of any release they have verified, and warn before installing
-  when they have seen a newer release.
+- Official releases are signed with a pair of keys: Ed25519 and ML-DSA-87
+  (FIPS 204, post-quantum). The private keys are held only as CI secrets and
+  never stored in a repository.
+- Each release has a signed manifest and signatures for every image, one per
+  algorithm ([`docs/release-manifest.md`](docs/release-manifest.md)). The
+  Network Survey apps for iPhone and Android verify them against the key pairs
+  built into them before they send an image to the board. Apps that check
+  ML-DSA-87 need both manifest signatures from the same pair. Apps from before
+  ML-DSA-87 signing, and the iPhone app below iOS 26, check Ed25519 only. They
+  refuse a release below the `min_version` of any release they have verified,
+  and warn before installing when they have seen a newer release.
 - The board checks the image's SHA-256 and header, which guards against
   corruption in transfer, but it does not check signatures. A phone that is
   paired with the board can therefore install any firmware, including an
   unsigned file the user chooses with "Install firmware from file" after a
   clear warning. A paired phone is trusted.
-- `scripts/keys/dev-signing-key.pub` is a development key for local testing.
-  Release builds of the app do not trust it.
+- `scripts/keys/dev-signing-key.pub` and
+  `scripts/keys/dev-mldsa87-signing-key.pub` are a development pair for local
+  testing and test fixtures. Release builds of the app do not trust them.
 
 **Physical access.** Secure boot and flash encryption are not enabled. Anyone
 with the board in hand can reflash it over USB, read its flash (including the

@@ -8,10 +8,12 @@ sdkconfig.*
 __pycache__/
 *.pyc
 .venv/
+.venv-sign/
 dist/
 .env*
 *.pem
 *.key
+*.seed.b64
 # Captures and logs
 *.pcap
 *.pcapng

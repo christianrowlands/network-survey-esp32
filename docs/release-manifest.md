@@ -11,11 +11,42 @@ section 10). `scripts/sign-release.sh` produces all of it from the output of
 |---|---|
 | `firmware-manifest.json` | The manifest below. |
 | `firmware-manifest.json.sig` | Ed25519 signature over the exact bytes of `firmware-manifest.json`, base64, one line. |
+| `firmware-manifest.json.mldsa87.sig` | ML-DSA-87 signature over the exact bytes of `firmware-manifest.json`, manifest context, base64, one line. |
 | `network-survey-board-<board>-<version>.bin` | ESP-IDF app image for OTA (not the merged flash image). |
 | `network-survey-board-<board>-<version>.bin.sig` | Ed25519 signature over the image bytes, base64, one line. |
+| `network-survey-board-<board>-<version>.bin.mldsa87.sig` | ML-DSA-87 signature over the image bytes, image context, base64, one line. |
 
-The app downloads the manifest and its `.sig` from the same location (the
-manifest URL with `.sig` appended).
+The app downloads the manifest and its signature files from the same location
+(the manifest URL with `.sig` and `.mldsa87.sig` appended).
+
+## Signatures
+
+Every signed file has two signatures, made with the two keys of one named key
+pair: Ed25519, and ML-DSA-87 (FIPS 204), a post-quantum algorithm. For an
+app that checks both, forging a release takes breaking both.
+
+| Item | Value |
+|---|---|
+| Ed25519 | Plain Ed25519 over the file's bytes, no context. |
+| ML-DSA-87 | Pure ML-DSA-87 (never the pre-hash HashML-DSA variant) over the file's bytes, with a context string. |
+| ML-DSA-87 context | `ns-scout-firmware-manifest-v1` for the manifest, `ns-scout-firmware-image-v1` for an image (UTF-8 bytes). |
+| Signature encoding | Standard base64 of the raw signature (64 bytes for Ed25519, 4627 for ML-DSA-87), one line ending in `\n`. |
+| Public key encoding | Standard base64 of the raw key (32 bytes for Ed25519, 2592 for ML-DSA-87). In a `.pub` file, lines starting with `#` are comments and the base64 may wrap over several lines. |
+| Key pairs | `release`, `backup` and `dev` (`scripts/keys/`). The apps trust the release and backup pairs; `dev` is for local testing and test fixtures only. |
+
+A file is trusted only when both signatures verify under the same named pair.
+An Ed25519 signature from one pair with an ML-DSA-87 signature from another
+is refused. The manifest's ML-DSA-87 signature covers each image's `sha256`,
+so it binds the images too; the manifest has no ML-DSA-87 field of its own
+and its `format` stays 1.
+
+App versions from before ML-DSA-87 signing check only the Ed25519
+signatures, and so does the iPhone app on iOS versions below 26, which lack
+ML-DSA-87. The Ed25519 files and the manifest's `signature` fields are
+unchanged, so those apps keep working.
+
+`test/fixtures/firmware-signing/` holds real `sign_release.py` output, signed
+with the dev pair, for testing verifiers.
 
 ## Manifest
 
@@ -56,7 +87,7 @@ manifest URL with `.sig` appended).
 | `images[].url` | Absolute URL, or a path relative to the manifest URL. |
 | `images[].size` | Image size in bytes (`OtaBegin.image_size`), at most 8 MiB. |
 | `images[].sha256` | SHA-256 of the image, lowercase hex (`OtaBegin.sha256`). |
-| `images[].signature` | Ed25519 signature over the image bytes, base64 (same as the `.bin.sig` file). |
+| `images[].signature` | Ed25519 signature over the image bytes, base64 (same as the `.bin.sig` file). The ML-DSA-87 image signature is only in the `.bin.mldsa87.sig` file. |
 
 Unknown fields are ignored, so later releases can add some within format 1.
 
@@ -65,15 +96,21 @@ Unknown fields are ignored, so later releases can add some within format 1.
 1. The manifest and image URLs use https, and the downloads stay within the
    size limits (256 KiB for the manifest and signatures, the listed size for
    an image).
-2. The manifest signature, against the public keys built into the app.
+2. The manifest signatures, against the key pairs built into the app: the
+   Ed25519 and the ML-DSA-87 signature must both verify under the same pair
+   (older apps, and iOS below 26, check the Ed25519 signature only).
 3. That `version` is not below the highest `min_version` this phone has
    verified, and whether it has verified a higher `version` before (then it
    warns that the release host may be out of date and asks before installing).
 4. That an image exists for the board's `board_model` and `chip`. Boards with
    `BOARD_MODEL_OTHER` have no official image and use "Install from file" (iPhone
    app only).
-5. After download: size, SHA-256, the image signature, and that the image
-   header names the board's chip and the manifest's `version`.
+5. After download: size, SHA-256 (listed in the signed manifest), the
+   image's Ed25519 signature, and that the image header names the board's
+   chip and the manifest's `version`. Apps do not fetch the image's
+   `.mldsa87.sig` here: the ML-DSA-87 manifest signature covers each image's
+   `sha256`, which binds the image. The `.bin.mldsa87.sig` files are for
+   "Install from file" and for `sign_release.py --verify`.
 6. That `version` is newer than the board's firmware. The same or an older
    version is installed only when the user explicitly asks for it.
 7. After the restart: `Hello` reports the expected version; the previous
@@ -84,12 +121,14 @@ Unknown fields are ignored, so later releases can add some within format 1.
 
 The board checks the SHA-256 again before it switches partitions.
 
-"Install from file" takes an app image and, optionally, its `.sig`. A valid
-signature from a trusted key marks the file as signed; an invalid one is
-refused. An image does not name its board model (only the manifest does), so
-for any file the user must confirm the model, and an unsigned file, or one
-that is not newer than the board's firmware, needs a further explicit
-confirmation.
+"Install from file" takes an app image and, optionally, its `.sig` and
+`.mldsa87.sig` files. Valid signatures from a trusted pair mark the file as
+signed; an invalid one is refused. On iOS 26 and later both signatures are
+needed, from the same pair, and one valid signature alone is refused. Below
+iOS 26 the `.sig` alone decides and an `.mldsa87.sig` is ignored. An image
+does not name its board model (only the manifest does), so for any file the
+user must confirm the model, and an unsigned file, or one that is not newer
+than the board's firmware, needs a further explicit confirmation.
 
 ## Limitations
 
@@ -99,31 +138,43 @@ confirmation.
   that is newer than the board's but not the newest. `min_version` and the
   app's memory of the highest release it has verified narrow this, but a phone
   that never saw a newer manifest cannot tell.
-- **One key, two kinds of data.** The same key signs manifests and images,
-  with no context prefix. This is safe because the two cannot be confused: a
-  manifest is JSON, an app image starts with the byte `0xE9` and the app
-  parses each only in its own place.
+- **One key pair, two kinds of data.** The same Ed25519 key signs manifests
+  and images, with no context prefix. This is safe because the two cannot be
+  confused: a manifest is JSON, an app image starts with the byte `0xE9` and
+  the app parses each only in its own place. ML-DSA-87 signatures also carry
+  a different context string for each kind, so one never verifies as the
+  other.
 
 ## Signing
 
 ```sh
-NS_SIGNING_KEY_FILE=path/to/key.pem scripts/sign-release.sh --public-key path/to/key.pub
+NS_SIGNING_KEY_FILE=path/to/ed25519.seed.b64 \
+NS_MLDSA_SIGNING_KEY_FILE=path/to/mldsa87.seed.b64 \
+scripts/sign-release.sh --public-key path/to/ed25519.pub --mldsa-public-key path/to/mldsa87.pub
 ```
 
-CI passes the key in `NS_SIGNING_KEY` (PEM text, or base64 of the raw 32-byte
-private key) from a repository secret, and must pass `--public-key` with the
-release public key (the script refuses to run without it when `CI` is set), so
-a wrong secret is caught before anything is uploaded. `--base-url` writes
-absolute image URLs; without it the URLs are relative to the manifest.
-`--verify DIR` checks an existing release folder against a public key. The
-output folder is emptied of earlier images, signatures and manifests first.
+Both keys are always required. `NS_SIGNING_KEY` holds the Ed25519 key (PEM
+text, or base64 of the raw 32-byte seed) and `NS_MLDSA_SIGNING_KEY` the
+ML-DSA-87 key (base64 of the 32-byte seed, nothing else); the `_FILE` forms
+name a file holding the same. CI passes both from repository secrets, and
+must pass `--public-key` and `--mldsa-public-key` with the release pair (the
+script refuses to run without them when `CI` is set), so a wrong secret is
+caught before anything is uploaded. `--base-url` writes absolute image URLs;
+without it the URLs are relative to the manifest. `--verify DIR` checks an
+existing release folder against both public keys. The output folder is
+emptied of earlier images, signatures and manifests first.
 
-Public key files hold the raw 32-byte key in base64; lines starting with `#`
-are comments. `scripts/keys/dev-signing-key.pub` is a development key for
-local testing only. Release firmware is signed with a separate key that is
-never stored in the repository. The apps also trust a backup key,
-`scripts/keys/release-backup-signing-key.pub`, for when that key is lost or
-replaced (`docs/releasing.md`).
+The script needs `cryptography` 51.0 or later. `scripts/sign-release.sh`
+uses `NS_SIGN_PYTHON` when set, otherwise the first of the ESP-IDF Python and
+`python3` that has it; `scripts/requirements-sign.txt` says how to set up a
+venv. `python -m unittest scripts/test_sign_release.py` tests the script.
+
+`scripts/keys/dev-signing-key.pub` and `scripts/keys/dev-mldsa87-signing-key.pub`
+are a development pair for local testing only. Release firmware is signed
+with a separate pair that is never stored in the repository. The apps also
+trust a backup pair, `scripts/keys/release-backup-signing-key.pub` and
+`scripts/keys/release-backup-mldsa87-signing-key.pub`, for when the release
+pair is lost or replaced (`docs/releasing.md`).
 
 Secure boot (the chip verifying signatures itself) is not used yet; it is a
 possible future option for sold units.

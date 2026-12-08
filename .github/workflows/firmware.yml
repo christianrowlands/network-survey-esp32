@@ -36,6 +36,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Signing tool tests (Ed25519 and ML-DSA-87)
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r scripts/requirements-sign.txt
+          python -m unittest scripts/test_sign_release.py
+
       - name: Install protoc
         run: |
           zip="protoc-$PROTOC_VERSION-linux-x86_64.zip"

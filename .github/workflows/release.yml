@@ -16,9 +16,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Public half of the signing key. The workflow refuses to publish anything
-  # the secret did not sign for this key.
+  # Public halves of the release key pair (Ed25519 and ML-DSA-87). The
+  # workflow refuses to publish anything the secrets did not sign for these
+  # keys.
   RELEASE_PUBLIC_KEY: scripts/keys/release-signing-key.pub
+  RELEASE_MLDSA_PUBLIC_KEY: scripts/keys/release-mldsa87-signing-key.pub
 
 jobs:
   firmware:
@@ -54,15 +56,24 @@ jobs:
       - name: Check the signing setup
         env:
           NS_SIGNING_KEY: ${{ secrets.NS_FIRMWARE_SIGNING_KEY }}
+          NS_MLDSA_SIGNING_KEY: ${{ secrets.NS_FIRMWARE_MLDSA_SIGNING_KEY }}
         run: |
+          missing=0
           if [ -z "$NS_SIGNING_KEY" ]; then
             echo "::error::the NS_FIRMWARE_SIGNING_KEY secret is not set (docs/releasing.md)"
-            exit 1
+            missing=1
           fi
-          if [ ! -f "$RELEASE_PUBLIC_KEY" ]; then
-            echo "::error::$RELEASE_PUBLIC_KEY is missing (docs/releasing.md)"
-            exit 1
+          if [ -z "$NS_MLDSA_SIGNING_KEY" ]; then
+            echo "::error::the NS_FIRMWARE_MLDSA_SIGNING_KEY secret is not set (docs/releasing.md)"
+            missing=1
           fi
+          for key in "$RELEASE_PUBLIC_KEY" "$RELEASE_MLDSA_PUBLIC_KEY"; do
+            if [ ! -f "$key" ]; then
+              echo "::error::$key is missing (docs/releasing.md)"
+              missing=1
+            fi
+          done
+          exit $missing
 
       - uses: actions/download-artifact@v8
         with:
@@ -74,16 +85,17 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the signing tool dependency
-        run: python -m pip install --disable-pip-version-check cryptography==46.0.7
+      - name: Install the signing tool dependencies
+        run: python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r scripts/requirements-sign.txt
 
       - name: Sign the images and the manifest
         env:
           NS_SIGNING_KEY: ${{ secrets.NS_FIRMWARE_SIGNING_KEY }}
+          NS_MLDSA_SIGNING_KEY: ${{ secrets.NS_FIRMWARE_MLDSA_SIGNING_KEY }}
           # Optional repository variable; empty means 0.0.0.
           NS_MIN_VERSION: ${{ vars.NS_FIRMWARE_MIN_VERSION }}
           NS_RELEASE_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}/
-        run: scripts/sign-release.sh --public-key "$RELEASE_PUBLIC_KEY"
+        run: scripts/sign-release.sh --public-key "$RELEASE_PUBLIC_KEY" --mldsa-public-key "$RELEASE_MLDSA_PUBLIC_KEY"
 
       - name: Check that every board was signed
         env:
@@ -116,6 +128,7 @@ jobs:
         run: |
           flags=()
           [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          # dist/release/* includes every .sig and .mldsa87.sig file.
           gh release create "$TAG" --verify-tag --title "Firmware $TAG" --generate-notes "${flags[@]}" \
             dist/release/* dist/flash/*
 

@@ -177,12 +177,13 @@ again. Android reports a stale bond differently (section 15).
 - Info is readable before pairing. It includes `bt_address`, which is no secret:
   the board sends its address in every advertisement.
 - Firmware authenticity is checked by the app, not the board. Official images
-  are signed with Ed25519 and the app verifies the signature before sending an
-  image. The board's SHA-256 check (section 10) only guards against corruption
-  in transfer: the board installs any image with a matching hash and a valid
-  header for its chip. A bonded phone is therefore trusted to install any
-  firmware. That is the accepted model; secure boot on sold units is a possible
-  future addition.
+  are signed with two keys of one pair, Ed25519 and ML-DSA-87 (post-quantum,
+  FIPS 204), and the app verifies the signatures before sending an image
+  (release-manifest.md). The board's SHA-256 check (section 10) only guards
+  against corruption in transfer: the board installs any image with a matching
+  hash and a valid header for its chip. A bonded phone is therefore trusted to
+  install any firmware. That is the accepted model; secure boot on sold units
+  is a possible future addition.
 
 ## 4. Framing
 
@@ -1105,7 +1106,7 @@ Apps should warn before turning it on and mark files that contain raw frames.
 
 ## 10. Firmware update (OTA)
 
-The app verifies the image signature before it starts. The board checks the
+The app verifies the release signatures before it starts. The board checks the
 SHA-256 and the image format, writes the image to the inactive partition, and
 switches to it.
 
@@ -1216,17 +1217,20 @@ discarded and the board returns to idle.
 
 **Authenticity and downgrades.** The board's SHA-256 check only proves the
 image arrived intact (section 3, threat model). Authenticity is the app's job:
-it verifies the Ed25519 signature over the image and over the signed release
-manifest, which names the firmware version, chip and board model. The app
-refuses an image built for another chip or model, and refuses to install an
-older version than the board runs unless the user explicitly asks (for example
-to recover from a bad release). Unsigned do-it-yourself images are installed
-only after an explicit warning. After the restart the app checks the version as
-step 5 describes; only when the version cannot tell (the same version
-reinstalled, or an image without one) does it wait for
-`HelloResult.ota_image_confirmed`. A validly signed but
-old manifest replayed by a release host is only partly detected (see the
-`min_version` field and the limitations in release-manifest.md).
+it verifies the signatures over the signed release manifest, which names the
+firmware version, chip and board model and lists each image's SHA-256, and
+over the image. Apps that check ML-DSA-87 need the manifest's Ed25519 and
+ML-DSA-87 signatures from the same key pair; apps from before ML-DSA-87
+signing, and the iPhone app below iOS 26, check Ed25519 only
+(release-manifest.md). The app refuses an image built for another chip or
+model, and refuses to install an older version than the board runs unless the
+user explicitly asks (for example to recover from a bad release). Unsigned
+do-it-yourself images are installed only after an explicit warning. After the
+restart the app checks the version as step 5 describes; only when the version
+cannot tell (the same version reinstalled, or an image without one) does it
+wait for `HelloResult.ota_image_confirmed`. A validly signed but old manifest
+replayed by a release host is only partly detected (see the `min_version`
+field and the limitations in release-manifest.md).
 
 ## 11. Versioning
 

@@ -131,12 +131,14 @@ The app installs updates over Bluetooth into the second of two app slots. The
 Scout checks the image's SHA-256 before it switches, and rolls back to the old
 image if the new one does not start up and confirm itself.
 
-Official releases are signed with an Ed25519 key that is held only as a CI
-secret. The app verifies the signed release manifest and each image against
-the public keys built into it before it sends anything to the Scout. The Scout
-itself does not check signatures, so a phone that is paired with the Scout can
-install any firmware; secure boot on the chip is possible future work. The
-details are in:
+Official releases are signed with a pair of keys, Ed25519 and ML-DSA-87
+(post-quantum, FIPS 204), held only as CI secrets. The app verifies the signed
+release manifest and each image against the key pairs built into it before it
+sends anything to the Scout. Apps that check ML-DSA-87 need both signatures
+from the same pair; apps from before ML-DSA-87 signing, and the iPhone app
+below iOS 26, check Ed25519 only. The Scout itself does not check signatures,
+so a phone that is paired with the Scout can install any firmware; secure boot
+on the chip is possible future work. The details are in:
 
 - [`docs/release-manifest.md`](docs/release-manifest.md): the signed manifest
   and what the app checks.
@@ -145,8 +147,9 @@ details are in:
 - [`SECURITY.md`](SECURITY.md): the security model and how to report a
   problem.
 
-`scripts/keys/dev-signing-key.pub` is a development key for local testing
-only. It never signs release firmware.
+`scripts/keys/dev-signing-key.pub` and `scripts/keys/dev-mldsa87-signing-key.pub`
+are a development pair for local testing and test fixtures only. They never
+sign release firmware.
 
 ## Repository layout
 
