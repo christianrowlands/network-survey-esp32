@@ -219,19 +219,32 @@ uint16_t gatt_server_mtu(uint16_t conn)
 // The pool notifications draw from: the one an ATT packet's first block
 // comes from (ble_hs_mbuf_from_flat starts with ble_hs_mbuf_att_pkt and
 // appends blocks from the same pool). Found on first use, after the host
-// started; NULL until then or if no block could be taken.
+// started; NULL until then, if no block could be taken, or if the pool
+// keeps no usable counts. Pools the controller creates
+// (CONFIG_BT_LE_MSYS_INIT_IN_CONTROLLER, the default on the C5 and C6) show
+// 0 blocks and a free count that never moves, which would hold every
+// notification back; the callers then use the msys totals instead.
 static struct os_mempool *volatile s_notify_pool;
+static volatile bool s_notify_pool_checked;
 
 static struct os_mempool *notify_pool(void)
 {
-    if (s_notify_pool == NULL) {
+    if (!s_notify_pool_checked) {
         struct os_mbuf *om = ble_hs_mbuf_att_pkt();
         if (om != NULL) {
-            s_notify_pool = om->om_omp->omp_pool;
+            struct os_mempool *pool = om->om_omp->omp_pool;
             os_mbuf_free_chain(om);
-            ESP_LOGI(TAG, "notifications use an mbuf pool of %u blocks of %u bytes (%u msys blocks in all)",
-                     (unsigned)s_notify_pool->mp_num_blocks, (unsigned)s_notify_pool->mp_block_size,
-                     (unsigned)os_msys_count());
+            s_notify_pool_checked = true;
+            if (pool->mp_num_blocks > 0 && pool->mp_num_free <= pool->mp_num_blocks) {
+                s_notify_pool = pool;
+                ESP_LOGI(TAG, "notifications use an mbuf pool of %u blocks of %u bytes (%u msys blocks in all)",
+                         (unsigned)pool->mp_num_blocks, (unsigned)pool->mp_block_size,
+                         (unsigned)os_msys_count());
+            } else {
+                ESP_LOGI(TAG, "the notification mbuf pool keeps no counts (%u of %u free); "
+                         "using all %u msys blocks", (unsigned)pool->mp_num_free,
+                         (unsigned)pool->mp_num_blocks, (unsigned)os_msys_count());
+            }
         }
     }
     return s_notify_pool;
