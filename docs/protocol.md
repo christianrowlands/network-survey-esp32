@@ -493,7 +493,7 @@ while surveying it takes effect at the next channel dwell boundary.
 | 8 | `dwell_24_ms` | uint32 | Base dwell per 2.4 GHz channel. 0 means the board default (250 ms). |
 | 9 | `dwell_5_ms` | uint32 | Base dwell per 5 GHz channel. 0 means the board default (150 ms). |
 | 10 | `raw_snaplen` | uint32 | Maximum captured bytes per raw frame. 0 means as many as fit (section 9). |
-| 11 | `raw_max_frames_per_sec` | uint32 | Raw frame rate limit. 0 means the board default (50). |
+| 11 | `raw_max_frames_per_sec` | uint32 | Raw frame rate limit. 0 means the board default (100). |
 | 12 | `raw_type_mask` | uint32 | Raw frame types: bit 0 management, bit 1 control, bit 2 data. 0 means management only. |
 
 **Roles:**
@@ -1085,9 +1085,10 @@ never sent at all, so no key handshake or PMKID leaves the board. These frames
 are not counted as drops. `orig_len` still gives the length on air.
 
 **Rate limit.** The board sends at most `Configure.raw_max_frames_per_sec`
-frames per second and also caps raw bytes per second (12 KB/s of captured
+frames per second and also caps raw bytes per second (24 KB/s of captured
 bytes plus about 32 bytes per frame in the reference firmware), so raw capture
-leaves room for Records on a link of about 25 KB/s. Both limits allow a burst
+takes about a third of a 2M PHY link (about 64 KB/s) and leaves the rest for
+Records, which always go first. Both limits allow a burst
 of up to one second's budget. Frames over either limit, and frames lost in the
 board's buffers, are counted in `BoardStatus.dropped_raw_frames`. Raw frames
 are sent only while the board is surveying in a Wi-Fi role and the phone is

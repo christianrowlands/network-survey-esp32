@@ -10,10 +10,13 @@
 #include "sniffer.h"
 #include "sniffer_internal.h"
 
-#define RAW_DEFAULT_FPS 50
-// Byte budget (captured bytes plus RawFrame fields) so raw capture leaves
-// room for Records on a link that carries about 25 KB/s.
-#define RAW_BYTES_PER_SEC (12 * 1024)
+#define RAW_DEFAULT_FPS 100
+// Byte budget (captured bytes plus RawFrame fields). Records always go first
+// on the link; this keeps raw capture to about a third of what a 2M PHY link
+// carries (about 64 KB/s measured on a T-Display C5), so a backlog of Records
+// still drains. At 12 KB/s a dense store capped raw capture at about 34
+// frames/s and dropped 28% of the frames.
+#define RAW_BYTES_PER_SEC (24 * 1024)
 #define RAW_FIELDS_BYTES 32
 #define RAW_TYPE_MGMT 0x1
 #define RAW_TYPE_CTRL 0x2
