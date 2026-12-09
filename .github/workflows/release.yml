@@ -120,6 +120,18 @@ jobs:
               "dist/flash/network-survey-board-$board-$VERSION-full-flash.bin"
           done
 
+      - name: Add the ELF files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Symbols for idf.py coredump-info: a crash dump read from a board
+          # decodes only with the ELF of the build that crashed.
+          mkdir -p dist/elf
+          for board in $(scripts/build-all-targets.sh --list); do
+            cp "dist/$board/network-survey-board-$board.elf" \
+              "dist/elf/network-survey-board-$board-$VERSION.elf"
+          done
+
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,7 +142,7 @@ jobs:
           [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
           # dist/release/* includes every .sig and .mldsa87.sig file.
           gh release create "$TAG" --verify-tag --title "Firmware $TAG" --generate-notes "${flags[@]}" \
-            dist/release/* dist/flash/*
+            dist/release/* dist/flash/* dist/elf/*
 
       - name: Stage the web installer
         if: steps.version.outputs.prerelease == 'false'

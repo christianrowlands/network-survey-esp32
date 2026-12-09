@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "app_main.c" "pairing_cmds.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES board ble_sniffer display gatt_server gps link ota power sniffer ui_io nvs_flash esp_app_format
+    PRIV_REQUIRES board ble_sniffer display gatt_server gps link ota power sniffer ui_io nvs_flash esp_app_format espcoredump
                   aggregator channel_planner dot11_parser
 )

@@ -66,3 +66,11 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # leaving it unreachable until a power cycle. The power trail logs the reset
 # reason at the next boot.
 CONFIG_ESP_TASK_WDT_PANIC=y
+
+# Crash dumps: a panic (the task watchdog included) saves the crashed task's
+# backtrace and every task's stack to the coredump partition. At the next boot
+# app_main logs that one is there; read it over USB with idf.py coredump-info
+# and the matching ELF (published with each release). The module's own log
+# strings would cost about 5 KB of internal RAM.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_LOGS=n

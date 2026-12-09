@@ -247,8 +247,29 @@ reset reason, what woke the board, and the last 32 power events kept in NVS
 (an alive note every 5 min, the automatic off countdown, each step of a
 turn-off), so a board that would not turn back on shows how far it got. A
 task that starves the idle task for 5 s restarts the board
-(`CONFIG_ESP_TASK_WDT_PANIC`) instead of leaving it unreachable. Soft-off draw and the
-GPS caveat are in `docs/hardware.md`.
+(`CONFIG_ESP_TASK_WDT_PANIC`) instead of leaving it unreachable. Soft-off
+draw and the GPS caveat are in `docs/hardware.md`.
+
+## Crash dumps
+
+A crash (a panic, or the task watchdog above) saves a dump of every task's
+stack to the `coredump` partition, and the next boots log
+`main: crash dump in flash: task <name> at PC <address>` until it is erased
+or replaced by the next crash. To read it, plug in USB and run, with the
+build folder (or the release's `network-survey-board-<board>-<version>.elf`)
+of the firmware that crashed:
+
+```sh
+idf.py -B build/<board> -p <port> coredump-info
+```
+
+It prints the crashed task's backtrace with file and line, and every other
+task's. Erase it afterward with
+`esptool erase-region 0x620000 0x10000` (8 MB table; `0x3E0000` on 4 MB).
+A dump takes about 9 KB of the 64 KB partition. The partition was added
+after v0.1.0, at the end of the table: a board updated over the air keeps
+its old table and runs the same, without dumps, until it is flashed over
+USB.
 
 ## GPS (optional)
 
@@ -303,7 +324,7 @@ by default and rate limited (docs/protocol.md section 9).
 | `components/display/` | T-Display C5 screen: pages, buttons, heartbeat, turning off |
 | `components/ns_proto/` | Generated nanopb code for `proto/ns_board.proto` |
 | `components/sniffer/`, `dot11_parser/`, `aggregator/`, `channel_planner/`, `link/`, `ota/`, `gps/`, `ble_sniffer/` | Survey pipeline modules |
-| `partitions/` | Partition tables (two OTA slots) for 4 MB and 8 MB flash |
+| `partitions/` | Partition tables (two OTA slots and a crash dump) for 4 MB and 8 MB flash |
 
 ## Checks
 

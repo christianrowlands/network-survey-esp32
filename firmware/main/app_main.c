@@ -1,9 +1,12 @@
 // NS Scout firmware entry point.
 
+#include <inttypes.h>
+
 #include "ble_sniffer.h"
 #include "board.h"
 #include "display.h"
 #include "esp_app_desc.h"
+#include "esp_core_dump.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -168,6 +171,25 @@ static bool self_test(void)
            gatt_server_short_id()[0] != '\0';
 }
 
+// A crash dump from an earlier run stays in flash until erased (or replaced by
+// the next crash). Say so at every boot, so it is not missed on the console.
+static void log_crash_dump(void)
+{
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    if (esp_core_dump_image_check() != ESP_OK) {
+        return;
+    }
+    esp_core_dump_summary_t summary;
+    if (esp_core_dump_get_summary(&summary) == ESP_OK) {
+        ESP_LOGW(TAG, "crash dump in flash: task %.16s at PC 0x%08" PRIx32 ", app ELF %.8s; read it with "
+                      "idf.py coredump-info",
+                 summary.exc_task, summary.exc_pc, (const char *)summary.app_elf_sha256);
+    } else {
+        ESP_LOGW(TAG, "crash dump in flash; read it with idf.py coredump-info");
+    }
+#endif
+}
+
 static void init_nvs(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -190,6 +212,7 @@ void app_main(void)
 
     init_nvs();
     power_trace_boot();
+    log_crash_dump();
     ESP_ERROR_CHECK(ui_io_init(on_button, NULL));
     // Wake a fuel gauge now (it may take 350 ms), not later in the link task.
     board_battery_t battery;

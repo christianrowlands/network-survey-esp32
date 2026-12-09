@@ -135,6 +135,7 @@ of those builds ships (TestFlight, Play testing tracks or production):
 | `network-survey-board-<board>-<version>.bin` | Signed OTA app image per board, installed by the app over Bluetooth. |
 | `network-survey-board-<board>-<version>.bin.sig`, `.bin.mldsa87.sig` | The image's Ed25519 and ML-DSA-87 signatures. |
 | `network-survey-board-<board>-<version>-full-flash.bin` | Complete flash image per board for `esptool write-flash 0x0`, an alternative to the web installer. Not for OTA. |
+| `network-survey-board-<board>-<version>.elf` | The build's symbols, to read a crash dump from a board running that release (`firmware/README.md`, "Crash dumps"). |
 
 Image URLs in the manifest point at this release's download URLs, so the app
 can fetch the manifest through `releases/latest/download/` and still get the

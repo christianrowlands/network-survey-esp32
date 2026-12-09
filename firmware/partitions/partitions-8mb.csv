@@ -1,8 +1,12 @@
 # Two OTA app slots for 8 MB flash. Same layout as the 4 MB table with larger
 # app slots. The table sits at 0x9000 (CONFIG_PARTITION_TABLE_OFFSET).
+# coredump: the last crash (CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH), added after
+# the app slots so no offset moved. OTA does not update this table: a board
+# updated over the air from a release without it runs the same, with no dump.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0xA000,   0x5000
 otadata,  data, ota,     0xF000,   0x2000
 phy_init, data, phy,     0x11000,  0x1000
 ota_0,    app,  ota_0,   0x20000,  0x300000
 ota_1,    app,  ota_1,   0x320000, 0x300000
+coredump, data, coredump, 0x620000, 0x10000

@@ -3,6 +3,7 @@
 # to dist/<board>/:
 #   network-survey-board-<board>.bin      merged image, flash at offset 0
 #   network-survey-board-<board>-app.bin  app image, for OTA updates
+#   network-survey-board-<board>.elf      symbols, to read a crash dump from that build
 #   manifest.json                         esp-web-tools manifest
 #
 # Usage: scripts/build-all-targets.sh [board ...]   (default: all boards)
@@ -73,6 +74,7 @@ while IFS='|' read -r board target family name; do
   mkdir -p "$out"
   (cd "$build" && "$PY" -m esptool --chip "$target" merge-bin -o "$out/$image" @flash_args)
   cp "$build/network_survey_board.bin" "$out/network-survey-board-$board-app.bin"
+  cp "$build/network_survey_board.elf" "$out/network-survey-board-$board.elf"
   "$ROOT/scripts/write-installer-manifest.sh" "$out" "$board" "$family" "$name" "$VERSION"
   SUMMARY="$SUMMARY$(printf '%-18s %-8s %9d bytes merged' "$board" "$target" "$(wc -c < "$out/$image")")"$'\n'
   BUILT=$((BUILT + 1))
