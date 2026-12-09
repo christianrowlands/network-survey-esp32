@@ -44,6 +44,12 @@ static int64_t s_sleep_cmd_us;  // when the last sleep in or out went out
 // A chunk is on its way to the panel; the SPI done interrupt clears it.
 static volatile bool s_dma_busy;
 static SemaphoreHandle_t s_dma_done;
+static bool s_ready;  // display_lcd_init has run: the wake screen may bring it up early
+
+// A chunk of 40 lines takes under 2 ms at 40 MHz. Far past that, the done
+// interrupt is not coming: give up on the chunk rather than hang the task
+// (and the power button and automatic off with it).
+#define FLUSH_TIMEOUT_MS 500
 
 typedef struct {
     uint8_t cmd;
@@ -200,6 +206,17 @@ static void drive_output(int gpio, int level)
     gpio_config(&io);
 }
 
+void display_lcd_show_now(void)
+{
+    lv_refr_now(s_disp);  // into panel memory, still asleep if it was
+    bool waking = s_asleep;
+    panel_sleep(false);
+    if (waking) {
+        wait_until_us(s_sleep_cmd_us + AWAKE_WAIT_US);
+    }
+    display_lcd_backlight(true);
+}
+
 void display_lcd_prepare_deep_sleep(void)
 {
     display_lcd_backlight_level(0);
@@ -237,9 +254,14 @@ static bool on_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_d
 // only when the transfer is done.
 static void flush_wait(lv_display_t *disp)
 {
-    (void)disp;
+    int64_t give_up_us = esp_timer_get_time() + (int64_t)FLUSH_TIMEOUT_MS * 1000;
     while (s_dma_busy) {
         xSemaphoreTake(s_dma_done, pdMS_TO_TICKS(20));
+        if (s_dma_busy && esp_timer_get_time() >= give_up_us) {
+            ESP_LOGE(TAG, "no flush done after %d ms: chunk dropped", FLUSH_TIMEOUT_MS);
+            s_dma_busy = false;
+            lv_display_flush_ready(disp);
+        }
     }
 }
 
@@ -311,6 +333,9 @@ static esp_err_t panel_init(void)
 
 esp_err_t display_lcd_init(void)
 {
+    if (s_ready) {
+        return ESP_OK;
+    }
     gpio_config_t bl = {
         .pin_bit_mask = 1ULL << CONFIG_NS_DISPLAY_BACKLIGHT_GPIO,
         .mode = GPIO_MODE_OUTPUT,
@@ -349,5 +374,6 @@ esp_err_t display_lcd_init(void)
     const esp_lcd_panel_io_callbacks_t cbs = {.on_color_trans_done = on_color_done};
     ESP_RETURN_ON_ERROR(esp_lcd_panel_io_register_event_callbacks(s_io, &cbs, s_disp), TAG, "io callbacks");
     ESP_LOGI(TAG, "ST7789 %dx%d ready", DISPLAY_W, DISPLAY_H);
+    s_ready = true;
     return ESP_OK;
 }

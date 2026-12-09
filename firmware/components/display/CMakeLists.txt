@@ -7,7 +7,7 @@ if(CONFIG_NS_BOARD_HAS_DISPLAY)
              "display_heartbeat.c" "heartbeat_model.c"
              "display_model_status.c" "display_model_pages.c" "display_model_power.c"
              "display_format.c" "display_stats.c" "display_sample.c"
-             "screen_ctl.c" "display_power.c" "display_lvgl_mem.c")
+             "screen_ctl.c" "display_power.c" "display_lvgl_mem.c" "display_wake.c")
 else()
     set(srcs)
 endif()
@@ -15,8 +15,8 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
-    REQUIRES ns_proto ui_io
-    PRIV_REQUIRES board gatt_server link ota sniffer gps channel_planner power esp_app_format esp_lcd esp_driver_spi
+    REQUIRES ns_proto ui_io power
+    PRIV_REQUIRES board gatt_server link ota sniffer gps channel_planner esp_app_format esp_lcd esp_driver_spi
                   esp_driver_gpio esp_timer esp_rom
 )
 

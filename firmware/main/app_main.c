@@ -14,6 +14,7 @@
 #include "ota.h"
 #include "pairing_cmds.h"
 #include "power.h"
+#include "power_trace.h"
 #include "sniffer.h"
 #include "ui_io.h"
 
@@ -180,13 +181,15 @@ static void init_nvs(void)
 
 void app_main(void)
 {
-    // After a wake from soft-off: a bump of the power button goes straight
-    // back to sleep here, before any radio or the screen draws current.
-    power_boot_check();
+    // After a wake from soft-off: a press of the power button too short to
+    // turn on goes back to sleep here, before any radio starts. The screen
+    // says what is happening either way.
+    power_boot_check(display_wake_feedback);  // a no-op without a screen
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "NS Scout %s on %s (%s)", app->version, board_model_name(), board_chip_name());
 
     init_nvs();
+    power_trace_boot();
     ESP_ERROR_CHECK(ui_io_init(on_button, NULL));
     // Wake a fuel gauge now (it may take 350 ms), not later in the link task.
     board_battery_t battery;

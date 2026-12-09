@@ -19,6 +19,7 @@
 #include "link.h"
 #include "lvgl.h"
 #include "power.h"
+#include "power_trace.h"
 #include "screen_ctl.h"
 
 static const char *TAG = "display";
@@ -155,6 +156,30 @@ static void heartbeat(uint64_t now)
     }
 }
 
+// Diagnostic power trail (power_trace.h): an alive note every 5 min and the
+// start of the auto-off countdown, so a board that would not turn back on
+// shows how far it got. Each note rewrites the trail in NVS; every 5 min
+// keeps that to about 300 small writes a day.
+#define ALIVE_EVERY_MS (5 * 60 * 1000)
+
+static void trace_power(uint64_t now)
+{
+    static uint64_t last_alive;
+    static bool warned;
+    uint32_t a = (uint32_t)s_ctl.light | ((uint32_t)(s_cur.connections & 0xFF) << 8) |
+                 ((uint32_t)s_cur.state << 16) | ((uint32_t)s_cur.on_external_power << 24);
+    uint32_t b = (uint32_t)(s_cur.battery_percent & 0xFF) | (s_cur.battery_mv << 8);
+    bool warn = s_cur.auto_off_left_ms > 0;
+    if (warn && !warned) {
+        power_trace_note(PT_WARN, a, b);
+    }
+    warned = warn;
+    if (last_alive == 0 || now - last_alive >= ALIVE_EVERY_MS) {
+        last_alive = now;
+        power_trace_note(PT_ALIVE, a, b);
+    }
+}
+
 // Shows "Turning off" while the link flushes and BLE and GPS stop, then puts
 // the panel to sleep with its pins held and enters soft-off.
 static void __attribute__((noreturn)) turn_off(void)
@@ -163,7 +188,9 @@ static void __attribute__((noreturn)) turn_off(void)
     s_ctl.light = SC_LIT;
     show(link_mono_ms());
     uint64_t start = link_mono_ms();
+    power_trace_note(PT_OFF_BEGIN, (uint32_t)reason, 0);
     power_shutdown_prepare((power_reason_t)reason);
+    power_trace_note(PT_OFF_PREPARED, (uint32_t)reason, 0);
     uint64_t until = start + (reason == DM_OFF_MANUAL ? OFF_SHOW_MANUAL_MS : OFF_SHOW_AUTO_MS);
     uint64_t now = link_mono_ms();
     if (now < until) {
@@ -212,6 +239,7 @@ static void task(void *arg)
         sc_tick(&s_ctl, &w, now);
         sc_fill(&s_ctl, &s_cur, now);
 
+        trace_power(now);
         if (s_ctl.turning_off) {
             turn_off();
         }
@@ -237,6 +265,7 @@ esp_err_t display_init(void)
         ESP_LOGE(TAG, "screen unavailable: %s", esp_err_to_name(err));
         return err;
     }
+    display_wake_done();
     err = display_sample_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "sample lock: %u B internal free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));

@@ -25,12 +25,27 @@ typedef enum {
 // CONFIG_NS_POWER_OFF is on and the second button can wake the chip.
 bool power_off_supported(void);
 
-// First call in app_main, before any radio or the screen starts. After a
-// wake from soft-off it polls the button: let go before
-// CONFIG_NS_POWER_ON_HOLD_MS and the board goes straight back to sleep (this
-// function does not return); still held and it returns, and the board starts.
-// A cold start returns at once.
-void power_boot_check(void);
+// What the wake check tells a screen, so a press that wakes the board is
+// never met with nothing.
+typedef enum {
+    POWER_WAKE_HOLDING,  // the button woke the board and is still down
+    POWER_WAKE_LET_GO,   // let go too soon: the board goes back to sleep next
+    POWER_WAKE_ON,       // held long enough: the board starts
+} power_wake_step_t;
+
+// Called from the wake check, in app_main's task, for a wake by a press (not
+// the release of a stuck button). HOLDING comes at most once, as soon as the
+// wake is seen with the button down. ON follows HOLDING. LET_GO can come
+// without HOLDING, after a tap let go before the check ran, and must leave
+// the screen ready for deep sleep (pins held).
+typedef void (*power_wake_feedback_t)(power_wake_step_t step);
+
+// First call in app_main, before any radio starts. After a wake from soft-off
+// it polls the button: let go before CONFIG_NS_POWER_ON_HOLD_MS and the board
+// goes straight back to sleep (this function does not return); still held
+// and it returns, and the board starts. A cold start returns at once.
+// feedback may be NULL (no screen).
+void power_boot_check(power_wake_feedback_t feedback);
 
 // The reason of the soft-off this boot woke from; NONE after a cold start.
 power_reason_t power_last_off_reason(void);
@@ -58,6 +73,9 @@ void power_shutdown_prepare(power_reason_t reason);
 void power_enter_deep_sleep(power_reason_t reason) __attribute__((noreturn));
 
 const char *power_reason_name(power_reason_t reason);
+
+// Wakes that went back to sleep (a press too short) before this boot's wake.
+unsigned power_wake_bumps(void);
 
 #ifdef __cplusplus
 }

@@ -10,6 +10,7 @@
 
 #include "esp_err.h"
 #include "ns_board.pb.h"
+#include "power.h"
 #include "sdkconfig.h"
 #include "ui_io.h"
 
@@ -17,6 +18,11 @@
 
 // Starts the screen task. Call after the other modules are initialized.
 esp_err_t display_init(void);
+
+// The screen during the wake check after soft-off (power_wake_feedback_t,
+// for power_boot_check): lights it while the power button is held, and after
+// a press too short shows how to turn on.
+void display_wake_feedback(power_wake_step_t step);
 
 // Button events, from the ui_io task.
 void display_on_button(ui_button_event_t event);
@@ -33,6 +39,10 @@ void display_survey_started(void);
 static inline esp_err_t display_init(void)
 {
     return ESP_OK;
+}
+static inline void display_wake_feedback(power_wake_step_t step)
+{
+    (void)step;
 }
 static inline void display_on_button(ui_button_event_t event)
 {

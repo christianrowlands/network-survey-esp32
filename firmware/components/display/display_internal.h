@@ -19,8 +19,17 @@
 #define DISPLAY_W 170
 #define DISPLAY_H 320
 
-// Brings up SPI, the panel (asleep, backlight off) and LVGL.
+// Brings up SPI, the panel (asleep, backlight off) and LVGL. Once: later
+// calls return ESP_OK (the wake screen may have brought it up already).
 esp_err_t display_lcd_init(void);
+
+// Draws the active LVGL screen in full now, wakes the panel and lights the
+// backlight. For the wake screen, before the display task runs.
+void display_lcd_show_now(void);
+
+// Puts the display's own screen back in place of the wake screen
+// (display_wake.c), before display_view_init takes the active screen.
+void display_wake_done(void);
 
 // Panel sleep for the screen going on or off. Waking takes about 100 ms
 // (sleep out and settle) and first puts the status screen back if the

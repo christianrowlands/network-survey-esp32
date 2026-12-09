@@ -208,7 +208,7 @@ pull-up).
 | Gesture | Result |
 |---|---|
 | Hold IO0 for 3 s, starting on a lit screen | Turns off. A press on a dark or dim screen only wakes it, so a pocket cannot turn it off. Letting go early cancels. |
-| Hold IO0 for about 2 s while off | Turns on. A shorter press goes straight back to sleep before the radios or the screen start (`CONFIG_NS_POWER_ON_HOLD_MS`, 1.5 s from the wake). |
+| Hold IO0 for about 2 s while off | Turns on. The screen lights within about half a second with "Keep holding", then shows "Turning on". A shorter press shows "Off" and how to turn it on for 2 s, then goes back to sleep before any radio starts (`CONFIG_NS_POWER_ON_HOLD_MS`, 1.5 s from the wake). |
 | Reset (pinhole), or connect the battery | Starts at once, no hold needed |
 | Plug in USB-C while off | Nothing: USB power does not wake it (the battery charges) |
 
@@ -241,7 +241,13 @@ The reason shows on the next Starting screen. A button that stays pressed
 the board then sleeps until it is let go instead of waking over and over.
 
 Developers: the USB serial console disconnects when the board turns off,
-and the serial port reappears when it turns on again. Soft-off draw and the
+and the serial port reappears when it turns on again. At each boot the
+console prints the power trail (`components/power/power_trace.h`): the
+reset reason, what woke the board, and the last 32 power events kept in NVS
+(an alive note every 5 min, the automatic off countdown, each step of a
+turn-off), so a board that would not turn back on shows how far it got. A
+task that starves the idle task for 5 s restarts the board
+(`CONFIG_ESP_TASK_WDT_PANIC`) instead of leaving it unreachable. Soft-off draw and the
 GPS caveat are in `docs/hardware.md`.
 
 ## GPS (optional)

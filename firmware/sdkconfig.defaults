@@ -61,3 +61,8 @@ CONFIG_BT_NIMBLE_SVC_DIS_FIRMWARE_REVISION=y
 CONFIG_BT_NIMBLE_SVC_DIS_HARDWARE_REVISION=y
 
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# A starved idle task (a hung or spinning task) restarts the board instead of
+# leaving it unreachable until a power cycle. The power trail logs the reset
+# reason at the next boot.
+CONFIG_ESP_TASK_WDT_PANIC=y

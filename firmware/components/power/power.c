@@ -17,6 +17,7 @@
 #include "gps.h"
 #include "link.h"
 #include "power_policy.h"
+#include "power_trace.h"
 #include "sdkconfig.h"
 #include "ui_io.h"
 
@@ -40,6 +41,7 @@ typedef struct {
     uint32_t magic;
     uint32_t reason;
     uint32_t bump_wakes;  // wakes that went back to sleep since this off
+    uint32_t wake_high;   // armed for the release of a stuck button, not a press
     uint32_t check;
 } rtc_off_t;
 
@@ -48,6 +50,12 @@ static bool s_woke_held;  // this boot came from a hold of the power button
 #endif
 
 static power_reason_t s_last_reason = POWER_REASON_NONE;
+static unsigned s_wake_bumps;
+
+unsigned power_wake_bumps(void)
+{
+    return s_wake_bumps;
+}
 
 const char *power_reason_name(power_reason_t reason)
 {
@@ -84,20 +92,22 @@ power_reason_t power_last_off_reason(void)
 
 static uint32_t rtc_check(const rtc_off_t *r)
 {
-    return ~(r->magic ^ r->reason ^ (r->bump_wakes * 2654435761u));
+    return ~(r->magic ^ r->reason ^ (r->bump_wakes * 2654435761u) ^ (r->wake_high << 31));
 }
 
-static void rtc_store(power_reason_t reason, uint32_t bump_wakes)
+static void rtc_store(power_reason_t reason, uint32_t bump_wakes, bool wake_high)
 {
     s_rtc.magic = RTC_MAGIC;
     s_rtc.reason = (uint32_t)reason;
     s_rtc.bump_wakes = bump_wakes;
+    s_rtc.wake_high = wake_high ? 1 : 0;
     s_rtc.check = rtc_check(&s_rtc);
 }
 
 static bool rtc_valid(void)
 {
-    return s_rtc.magic == RTC_MAGIC && s_rtc.check == rtc_check(&s_rtc) && s_rtc.reason <= POWER_REASON_STUCK;
+    return s_rtc.magic == RTC_MAGIC && s_rtc.check == rtc_check(&s_rtc) && s_rtc.reason <= POWER_REASON_STUCK &&
+           s_rtc.wake_high <= 1;
 }
 
 static bool button_held(void)
@@ -124,7 +134,7 @@ static void button_input(void)
 // down (stuck), so wake when it is let go; the wake check then sleeps again,
 // armed for a press. The level-triggered wake would otherwise fire at once
 // and loop.
-static void __attribute__((noreturn)) sleep_now(bool wake_high)
+static void __attribute__((noreturn)) sleep_now(bool wake_high, bool trace, power_reason_t reason)
 {
     // The external 10 kOhm pull-up holds the line high in sleep; an internal
     // pull would only add current while the button is down.
@@ -139,12 +149,16 @@ static void __attribute__((noreturn)) sleep_now(bool wake_high)
         // Sleeping without a wake source is still off: Reset starts it.
         ESP_LOGE(TAG, "ext1 wake on GPIO%d: %s", BUTTON_GPIO, esp_err_to_name(err));
     }
+    if (trace) {
+        power_trace_note(PT_SLEEP, (uint32_t)reason | ((uint32_t)wake_high << 8) | ((uint32_t)button_held() << 9),
+                         (uint32_t)err);
+    }
     // VDD_SPI (flash and PSRAM), the modem and the CPU power down in deep
     // sleep regardless; LP memory stays on and keeps the reason.
     esp_deep_sleep_start();
 }
 
-void power_boot_check(void)
+void power_boot_check(power_wake_feedback_t feedback)
 {
     bool deep_sleep_wake = esp_reset_reason() == ESP_RST_DEEPSLEEP;
     bool from_off = deep_sleep_wake && rtc_valid();
@@ -156,25 +170,48 @@ void power_boot_check(void)
         return;
     }
     button_input();
+    // The release of a stuck button is not someone trying to turn the board
+    // on: no screen for that one.
+    if (s_rtc.wake_high) {
+        feedback = NULL;
+    }
+    bool holding_shown = false;
     pwr_release_t rel;
     pwr_release_init(&rel);
     for (;;) {
         // Uptime stands in for the time since the wake: it leaves out the
-        // bootloader, which only adds margin to the on-hold.
-        pwr_wake_t w = pwr_wake_poll(&rel, button_held(), uptime_ms(), CONFIG_NS_POWER_ON_HOLD_MS);
+        // bootloader, which only adds margin to the on-hold. The screen
+        // coming up takes a few hundred ms of it, during which the button is
+        // not read; a release then still counts once it is read.
+        bool held = button_held();
+        pwr_wake_t w = pwr_wake_poll(&rel, held, uptime_ms(), CONFIG_NS_POWER_ON_HOLD_MS);
         if (w == PWR_WAKE_BOOT) {
+            if (feedback != NULL) {
+                feedback(POWER_WAKE_ON);
+            }
             break;
         }
         if (w == PWR_WAKE_SLEEP) {
-            // A bump, or the release after a stuck button: back to sleep with
-            // the same reason. No log: the console may not be there to read it.
-            rtc_store(stored, bump_wakes + 1);
-            sleep_now(false);
+            // A bump, a press too short, or the release after a stuck button:
+            // back to sleep with the same reason. A press gets the screen
+            // saying how to turn on, even one let go before this code ran.
+            // No log: the console may not be there to read it.
+            if (feedback != NULL) {
+                feedback(POWER_WAKE_LET_GO);
+            }
+            rtc_store(stored, bump_wakes + 1, false);
+            sleep_now(false, false, stored);
+        }
+        if (held && !holding_shown && feedback != NULL) {
+            holding_shown = true;
+            feedback(POWER_WAKE_HOLDING);
+            continue;  // that took a while: read the button again at once
         }
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
     }
     s_last_reason = stored;
     s_woke_held = true;
+    s_wake_bumps = bump_wakes;
     s_rtc.magic = 0;  // a later reboot is not a wake from this off
     ESP_LOGI(TAG, "turned on with the button (off: %s, %u wakes let go while off)", power_reason_name(stored),
              (unsigned)bump_wakes);
@@ -187,8 +224,9 @@ bool power_on_hold_stuck(void)
 
 #else  // !CONFIG_NS_POWER_OFF
 
-void power_boot_check(void)
+void power_boot_check(power_wake_feedback_t feedback)
 {
+    (void)feedback;
 }
 
 bool power_on_hold_stuck(void)
@@ -255,8 +293,8 @@ void power_enter_deep_sleep(power_reason_t reason)
         power_reason_t stored = stuck ? POWER_REASON_STUCK : reason;
         ESP_LOGI(TAG, "deep sleep (%s), wake on GPIO%d %s", power_reason_name(stored), BUTTON_GPIO,
                  stuck ? "release" : "press");
-        rtc_store(stored, 0);
-        sleep_now(stuck);
+        rtc_store(stored, 0, stuck);
+        sleep_now(stuck, true, stored);
     }
 #endif
     (void)reason;
