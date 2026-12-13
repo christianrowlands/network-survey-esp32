@@ -1,7 +1,8 @@
 // Host tests for acked, resumable Records (docs/protocol.md section 8) and
 // the orphan policy (section 5): the numbered ring with cursors
 // (link_ring.c), the record stream (link_stream.c: rseq, resume, acks, live
-// first, protocol 1.0 behavior) and link_orphan.c.
+// first, protocol 1.0 behavior, the current survey's records), link_orphan.c
+// and the clock source rules (link_time.c).
 //
 // Usage: link_stream_test <fixtures-root>   (test/fixtures)
 
@@ -121,6 +122,7 @@ int main(int argc, char **argv)
     test_stream();
     test_sim();
     test_orphan();
+    test_survey();
     if (g_failures) {
         printf("FAILED: %d of %d checks\n", g_failures, g_checks);
         return 1;

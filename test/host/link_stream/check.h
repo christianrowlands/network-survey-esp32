@@ -64,3 +64,4 @@ void test_ring(void);
 void test_stream(void);
 void test_sim(void);
 void test_orphan(void);
+void test_survey(void);

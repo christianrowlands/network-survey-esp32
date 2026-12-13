@@ -1,5 +1,5 @@
-// The orphan policy (link_orphan.h, protocol.md section 5) and the power-off
-// hold it reports.
+// The orphan policy (link_orphan.h, protocol.md section 5), its hard limit
+// for a record ring, and the power-off hold it reports.
 
 #include "check.h"
 #include "link_orphan.h"
@@ -129,9 +129,36 @@ static void test_holds(void)
     CHECK(!link_orphan_holds(&acked, R(STORAGE_FULL), false, 10)); // surveying again
 }
 
+// The hard limit fits the record ring: never above what it holds at 128
+// bytes a second, never below 5 minutes, never above the build option.
+static void test_max_s(void)
+{
+    const size_t KIB = 1024, MIB = 1024 * 1024;
+    CHECK_EQ(link_orphan_max_s(MAX_S, 4 * MIB), MAX_S);
+    CHECK_EQ(link_orphan_max_s(MAX_S, 2 * MIB), MAX_S);  // 16384 s
+    CHECK_EQ(link_orphan_max_s(MAX_S, 1 * MIB), 8192);
+    CHECK_EQ(link_orphan_max_s(MAX_S, 512 * KIB), 4096);
+    CHECK_EQ(link_orphan_max_s(MAX_S, 128 * KIB), 1024);
+    CHECK_EQ(link_orphan_max_s(MAX_S, 24 * KIB), 300);  // 192 s: the 5 minute floor
+    CHECK_EQ(link_orphan_max_s(MAX_S, 0), 300);
+    CHECK_EQ(link_orphan_max_s(600, 4 * MIB), 600);  // the build option is lower
+    CHECK_EQ(link_orphan_max_s(300, 24 * KIB), 300);
+    CHECK_EQ(link_orphan_max_s(1440u * 60u, (size_t)7 * MIB), 57344);
+    // The limit it gives stops an orphaned survey at that time.
+    const link_orphan_phone_t ph = {.acked = true, .window_s = 0x7FFFFFFF};
+    link_orphan_t o;
+    link_orphan_init(&o);
+    link_orphan_in_t in = away(-1);
+    uint32_t max_s = link_orphan_max_s(MAX_S, 24 * KIB);
+    CHECK_EQ(link_orphan_step(&o, &ph, &in, 0, max_s, NULL), R(NONE));
+    CHECK_EQ(link_orphan_step(&o, &ph, &in, 300 * 1000 - 1, max_s, NULL), R(NONE));
+    CHECK_EQ(link_orphan_step(&o, &ph, &in, 300 * 1000, max_s, NULL), R(ORPHAN_LIMIT));
+}
+
 void test_orphan(void)
 {
     test_timeout_rule();
     test_acked_rules();
     test_holds();
+    test_max_s();
 }

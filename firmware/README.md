@@ -105,8 +105,10 @@ above the buttons.
   is held. Connecting, disconnecting and starting or stopping a survey do not
   light it: Android connects only while it needs the Scout, so these happen
   often.
-- **On battery**, after the timeout the screen goes dark and a colored dot at
-  its top end flashes for 100 ms every few seconds (the heartbeat, below).
+- **On battery**, after the timeout the screen goes fully dark; a button
+  press shows the status. A dark Scout looks the same as one that is off
+  until you press a button. The optional heartbeat (below) flashes a colored
+  dot instead.
 - **On USB power**, after the timeout the Status page stays on, dimmed to
   `CONFIG_NS_DISPLAY_AMBIENT_BRIGHTNESS` (step 2 of 16; 0 makes it go dark
   instead). It never flashes. Plugging in while dark dims it up; unplugging
@@ -156,9 +158,11 @@ both apps show the Scout's battery.
 
 ### Heartbeat
 
-While the screen is dark on battery a 48 px dot at the top end of the screen
-flashes for 100 ms (a double flash is on 100 ms, off 150 ms, on 100 ms). The
-first matching row wins:
+Off by default: on battery the screen stays fully dark while surveying, and
+a button press shows the status. `CONFIG_NS_DISPLAY_HEARTBEAT=y` turns it on.
+Then, while the screen is dark on battery, a 48 px dot at the top end of the
+screen flashes for 100 ms (a double flash is on 100 ms, off 150 ms, on
+100 ms). The first matching row wins:
 
 | State | Dot | Every |
 |---|---|---|
@@ -170,11 +174,10 @@ first matching row wins:
 | No phone, or not paired | White | 10 s |
 
 At 10 % battery or less the dot turns red and keeps its rhythm. There is no
-flash on USB power (the screen stays dimmed instead), or while off. So no
-flash for 10 s means off or flat. It costs about 0.3 to 2 mA on average
-(estimate). `CONFIG_NS_DISPLAY_HEARTBEAT=n` turns it off;
-`CONFIG_NS_DISPLAY_HEARTBEAT_BRIGHTNESS`, `_ACTIVE_S` and `_IDLE_S` set its
-brightness and periods.
+flash on USB power (the screen stays dimmed instead), or while off. So with
+the heartbeat on, no flash for 10 s means off or flat. It costs about 0.3 to
+2 mA on average (estimate). `CONFIG_NS_DISPLAY_HEARTBEAT_BRIGHTNESS`,
+`_ACTIVE_S` and `_IDLE_S` set its brightness and periods.
 
 For power measurements, `CONFIG_NS_DISPLAY_LOG_CURRENT` logs the fuel
 gauge's average battery current every 60 s with the screen state and
@@ -231,7 +234,9 @@ It also turns off by itself:
   acknowledged are still stored, the Scout first waits up to 2 hours from the
   stop
   (`CONFIG_NS_AUTO_OFF_HOLD_MIN`), advertising, so the phone can collect them
-  (apps with acked delivery only; `docs/protocol.md` section 5).
+  (apps with acked delivery only; `docs/protocol.md` section 5). Each survey
+  gets one such window: an update attempt or a phone change while it runs
+  does not restart it.
 - when the battery reaches 5 % (`CONFIG_NS_POWER_CRITICAL_PERCENT`) or drops
   below 3.40 V, twice in a row, on battery. This protects the cell from deep
   discharge while it sits switched off.

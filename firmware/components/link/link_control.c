@@ -16,10 +16,6 @@
 
 static const char *TAG = "control";
 
-// SetTime values outside 2001 to 2100 are not a phone clock.
-#define MIN_UNIX_MS 1000000000000ULL
-#define MAX_UNIX_MS 4102444800000ULL
-
 #define RC_OK ns_board_v1_ResultCode_RESULT_CODE_OK
 #define RC_ERROR ns_board_v1_ResultCode_RESULT_CODE_ERROR
 #define RC_INVALID_ARGUMENT ns_board_v1_ResultCode_RESULT_CODE_INVALID_ARGUMENT
@@ -173,7 +169,7 @@ static void fail(ns_board_v1_ControlResponse *resp, ns_board_v1_ResultCode code,
 
 static void on_set_time(const ns_board_v1_SetTime *t, ns_board_v1_ControlResponse *resp)
 {
-    if (t->unix_time_ms < MIN_UNIX_MS || t->unix_time_ms > MAX_UNIX_MS) {
+    if (!link_unix_ms_valid(t->unix_time_ms)) {  // 2001 to 2100 (link_time.h)
         fail(resp, RC_INVALID_ARGUMENT, "time out of range");
         return;
     }
@@ -268,6 +264,9 @@ static void on_start(ns_board_v1_ControlResponse *resp)
     s_state = ns_board_v1_BoardState_BOARD_STATE_SURVEYING;
     s_stop_reason = ns_board_v1_StopReason_STOP_REASON_NONE;
     link_sink_reset_sent();
+    // Records held from an earlier survey stay stored and keep flowing, but
+    // the location window measures this survey's records only.
+    link_sink_survey_started();
     resp->result = RC_OK;
     ESP_LOGI(TAG, "survey started");
 }

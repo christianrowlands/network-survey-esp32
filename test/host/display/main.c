@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "display_model.h"
+#include "display_seq.h"
 #include "fit.h"
 #include "scenarios.h"
 #include "view_helpers.h"
@@ -531,8 +532,22 @@ static void test_pages(void)
     CHECK(find(&v, "1.5.0-rc.12+g1a")->max_w == 77);
 }
 
+// The LCD flush counters (display_lcd.c): chunks sent versus completed,
+// compared across the 32-bit wrap.
+static void test_flush_seq(void)
+{
+    CHECK(!display_seq_before(5, 5));  // all sent chunks done
+    CHECK(display_seq_before(4, 5));   // one still in flight
+    CHECK(!display_seq_before(6, 5));  // never in practice, but not "waiting"
+    CHECK(display_seq_before(0xFFFFFFFFu, 0));  // sent wrapped, done not yet
+    CHECK(!display_seq_before(0, 0xFFFFFFFFu));
+    CHECK(!display_seq_before(3, 3));
+    CHECK(display_seq_before(0xFFFFFFF0u, 2));
+}
+
 int main(void)
 {
+    test_flush_seq();
     test_metrics();
     test_scenarios_fit();
     test_screen_choice();

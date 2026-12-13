@@ -19,14 +19,15 @@ static const char *TAG = "link";
 #define MIN_DATA_MTU 185
 // Frames sent per call and characteristic.
 #define FRAMES_PER_CALL 8
-// Records and Raw stop while fewer than this many blocks of the notification
-// mbuf pool are free (a quarter of the pool, at least TX_RESERVE_MIN). That
-// keeps buffers for Status and Control (protocol.md: they take priority),
-// for ATT write responses and L2CAP signaling, and bounds how long Status
-// queues behind records. A 495-byte Records frame takes 5 blocks of 128
-// bytes (C5, C6) or 3 of 256 (C3, S3); a Status frame 1 or 2; the largest
-// Control indication 5.
-#define TX_RESERVE_MIN 10
+// Records and Raw stop while fewer than link_tx_reserve() blocks of the
+// notification mbuf pool are free (a quarter of the pool, at least 10, at
+// most half). That keeps buffers for Status and Control (protocol.md: they
+// take priority), for ATT write responses and L2CAP signaling, and bounds
+// how long Status queues behind records. A 495-byte Records frame takes 5
+// blocks of 128 bytes (C5, C6) or 3 of 256 (C3, S3); a Status frame 1 or 2;
+// the largest Control indication 5. A gate that stays closed lets one frame
+// through every LINK_TX_GATE_MAX_MS (link_tune.h), so counts that stop
+// moving can only slow Records, never stop them.
 
 typedef struct {
     uint8_t buf[LINK_FRAME_MAX];
@@ -38,6 +39,7 @@ typedef struct {
 
 static pending_t s_rec_pending;
 static pending_t s_raw_pending;
+static int64_t s_gate_closed_ms = -1;  // when the gate last started refusing, -1 while open
 
 bool link_soft_error(int rc)
 {
@@ -56,10 +58,35 @@ static void lost(bool raw, pending_t *pend)
     pend->len = 0;
 }
 
+// The reserve, with a log of the pool the first time it is known.
 static int tx_reserve(void)
 {
-    int quarter = gatt_server_tx_buffers_total() / 4;
-    return quarter > TX_RESERVE_MIN ? quarter : TX_RESERVE_MIN;
+    static bool logged;
+    int total = gatt_server_tx_buffers_total();
+    int reserve = link_tx_reserve(total);
+    if (!logged && total > 0) {
+        logged = true;
+        ESP_LOGI(TAG, "tx gate: %d blocks, %d free, reserve %d", total, gatt_server_tx_buffers_free(), reserve);
+    }
+    return reserve;
+}
+
+// The gate in front of each notification: open while enough buffers are
+// free; while not, one probe frame every LINK_TX_GATE_MAX_MS.
+static bool gate_open(int reserve)
+{
+    int free_blocks = gatt_server_tx_buffers_free();
+    link_tx_gate_t g = link_tx_gate_step(&s_gate_closed_ms, free_blocks, reserve, (int64_t)link_mono_ms());
+    if (g == LINK_TX_CLOSED) {
+        return false;
+    }
+    static bool warned;
+    if (g == LINK_TX_PROBE && !warned) {
+        warned = true;
+        ESP_LOGW(TAG, "tx gate closed for %d ms (%d of %d blocks free, reserve %d): probing once a period",
+                 LINK_TX_GATE_MAX_MS, free_blocks, gatt_server_tx_buffers_total(), reserve);
+    }
+    return true;
 }
 
 size_t link_records_payload(uint16_t conn, uint16_t mtu)
@@ -125,7 +152,7 @@ link_drain_t link_send_drain(gatt_chr_t chr, uint16_t conn, link_seq_t *seq)
             lost(raw, pend);
             continue;
         }
-        if (gatt_server_tx_buffers_free() < reserve) {
+        if (!gate_open(reserve)) {
             return LINK_DRAIN_CONGESTED;
         }
         if (!pend->stamped) {

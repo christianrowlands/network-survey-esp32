@@ -60,6 +60,16 @@ ns_board_v1_StopReason link_orphan_step(link_orphan_t *o, const link_orphan_phon
     return reason;
 }
 
+uint32_t link_orphan_max_s(uint32_t config_s, size_t ring_bytes)
+{
+    uint64_t fit_s = (uint64_t)ring_bytes / LINK_ORPHAN_SPARSE_BPS;
+    uint64_t floor_s = LINK_ORPHAN_TIMEOUT_MS / 1000u;
+    if (fit_s < floor_s) {
+        fit_s = floor_s;
+    }
+    return (uint64_t)config_s < fit_s ? config_s : (uint32_t)fit_s;
+}
+
 bool link_orphan_no_evict(const link_orphan_t *o, const link_orphan_phone_t *ph)
 {
     return o->since_ms >= 0 && link_orphan_acked_rule(ph);

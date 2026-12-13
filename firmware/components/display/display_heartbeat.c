@@ -30,6 +30,9 @@ static bool s_in_gram;      // panel memory holds the flash frame in s_rgb
 
 void display_heartbeat_init(void)
 {
+    // Off (the default): no flash frame. prepare, leave and flash all return
+    // early while s_screen is NULL.
+#if CONFIG_NS_DISPLAY_HEARTBEAT
     s_screen = lv_obj_create(NULL);
     lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(s_screen, lv_color_hex(0x000000), 0);
@@ -51,6 +54,7 @@ void display_heartbeat_init(void)
 #else
     lv_obj_set_pos(s_dot, DOT_X, DOT_Y);
 #endif
+#endif  // CONFIG_NS_DISPLAY_HEARTBEAT
 }
 
 void display_heartbeat_prepare(uint32_t rgb)

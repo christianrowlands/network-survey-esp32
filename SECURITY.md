@@ -46,16 +46,26 @@ in; keep pairing windows short and in places you trust. The full rules are in
 **Firmware signing.**
 
 - Official releases are signed with a pair of keys: Ed25519 and ML-DSA-87
-  (FIPS 204, post-quantum). The private keys are held only as CI secrets and
-  never stored in a repository.
+  (FIPS 204, post-quantum). The private keys are never stored in a
+  repository. They are held only as secrets of a protected `release`
+  environment in GitHub Actions, which a maintainer must approve for each
+  run, and only `v*` tags on commits already on `main` reach the signing job
+  ([`docs/releasing.md`](docs/releasing.md)).
 - Each release has a signed manifest and signatures for every image, one per
   algorithm ([`docs/release-manifest.md`](docs/release-manifest.md)). The
   Network Survey apps for iPhone and Android verify them against the key pairs
   built into them before they send an image to the board. Apps that check
-  ML-DSA-87 need both manifest signatures from the same pair. Apps from before
-  ML-DSA-87 signing, and the iPhone app below iOS 26, check Ed25519 only. They
+  ML-DSA-87 need both manifest signatures from the same pair, and treat a
+  missing or invalid ML-DSA-87 manifest signature as a failed check, never as
+  an Ed25519-only release. Apps from before ML-DSA-87 signing, and the iPhone
+  app below iOS 26, check Ed25519 only. They
   refuse a release below the `min_version` of any release they have verified,
   and warn before installing when they have seen a newer release.
+- Each image names the board model it was built for in a board marker that
+  both image signatures cover, so an app can refuse a signed image built for
+  another board with the same chip (the three ESP32-C5 boards). Images from
+  0.1.0 and earlier have no marker; for those, and for any unsigned file,
+  the user confirms the model.
 - The board checks the image's SHA-256 and header, which guards against
   corruption in transfer, but it does not check signatures. A phone that is
   paired with the board can therefore install any firmware, including an

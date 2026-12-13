@@ -1,9 +1,9 @@
 // Status screen for boards that have one (CONFIG_NS_BOARD_HAS_DISPLAY). A
 // button press lights it, and so do the events a user is waiting for (pairing
 // window, new bond, bonds erased, firmware update, an error, low battery).
-// After CONFIG_NS_DISPLAY_TIMEOUT_S it goes dark on battery, with a short
-// heartbeat flash of the state's color, or dims on USB power; an update with
-// a phone, an open pairing window or a held button keep it lit. The display
+// After CONFIG_NS_DISPLAY_TIMEOUT_S it goes dark on battery (with the
+// optional heartbeat flash of the state's color), or dims on USB power; an
+// update with a phone, an open pairing window or a held button keep it lit. The display
 // task also runs the power button (IO0 hold to turn off, with soft-off) and
 // the automatic off. Without a screen every call does nothing.
 #pragma once

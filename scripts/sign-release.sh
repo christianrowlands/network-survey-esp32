@@ -11,11 +11,13 @@
 #   NS_MLDSA_SIGNING_KEY_FILE  path to a file holding that (local testing)
 #
 # Usage: scripts/sign-release.sh [--min-version V] [--base-url URL] [--dist DIR] [--out DIR]
-#                                [--public-key FILE --mldsa-public-key FILE]
+#                                [--public-key FILE --mldsa-public-key FILE] [--allow-unmarked]
 #        scripts/sign-release.sh --verify DIR --public-key FILE --mldsa-public-key FILE
 # The public keys check the result against one pair, for example
 # scripts/keys/dev-signing-key.pub and scripts/keys/dev-mldsa87-signing-key.pub
-# (DEV, test only).
+# (DEV, test only). Every image must carry the board marker of the board it
+# is signed for (docs/release-manifest.md, "Board marker"); --allow-unmarked
+# is for synthetic test images only.
 #
 # Needs Python 3 with `cryptography` 51.0 or later (ML-DSA). The script uses
 # NS_SIGN_PYTHON when set, otherwise the first of the ESP-IDF Python and

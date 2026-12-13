@@ -1,4 +1,6 @@
-// Shared between gap.c and gatt_svc.c. Not part of the component API.
+// Shared between the files of the gatt_server component (gap.c, gap_adv.c,
+// gap_conns.c, gap_link.c, gatt_svc.c, pairing.c, pairing_store.c). Not part
+// of the component API.
 #pragma once
 
 #include <stdbool.h>
@@ -31,12 +33,21 @@ int gatt_svc_register(void);
 // bonded"): the bond must still be in the store.
 bool gatt_link_bonded(uint16_t conn_handle);
 
-// gap.c, host task only. gap_advertise applies the pairing policy's
+// gap.c, host task only: the GAP event handler (advertising and
+// connections) and the component's event callback.
+struct ble_gap_event;
+int gap_event(struct ble_gap_event *event, void *arg);
+void gap_emit(gatt_event_t event, uint16_t conn_handle);
+
+// gap_adv.c, host task only. gap_advertise applies the pairing policy's
 // advertising mode shortly after (from the host queue); gap_adv_stop stops it
-// at once.
+// at once. gap_adv_init runs before the host starts; gap_adv_on_sync gives
+// the name and address type once the host has synced (name must stay valid).
 void gap_advertise(void);
 void gap_adv_stop(void);
-void gap_emit(gatt_event_t event, uint16_t conn_handle);
+void gap_adv_init(void);
+void gap_adv_on_sync(const char *name, uint8_t own_addr_type);
+void gap_adv_on_reset(void);
 
 // gap_conns.c: the connection list for other tasks, the RSSI and soft-off.
 // gap_conns_init runs before the host starts; the rest is host task only.
@@ -66,6 +77,17 @@ void pairing_on_disconnect(uint16_t conn);
 void pairing_on_enc_change(uint16_t conn, int status);
 int pairing_on_repeat_pairing(uint16_t conn);  // BLE_GAP_REPEAT_PAIRING_*
 pp_adv_t pairing_advertising(void);
+pp_state_t *pairing_policy(void);       // the policy state, for pairing_store.c
+void pairing_update_bonded_mask(void);  // after a policy change made outside pairing.c
+
+// pairing_store.c: the bond store side, host task only. pairing_store_init
+// installs the store callbacks (after ble_store_config_init);
+// pairing_store_claim_new_bond tells whether keys stored just before the
+// encryption change of conn belong to it (and forgets them).
+void pairing_store_init(void);
+int pairing_store_count_bonds(void);
+void pairing_store_wipe(void);  // unpairs and deletes every bond
+bool pairing_store_claim_new_bond(uint16_t conn);
 
 // Board identity, filled by gap.c at host sync.
 extern uint8_t gatt_bt_address[6];  // printed order, most significant byte first

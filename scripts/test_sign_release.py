@@ -8,6 +8,7 @@ Run from the repository root with a Python that has scripts/requirements-sign.tx
 
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -69,13 +70,20 @@ class SignReleaseTest(unittest.TestCase):
             os.environ.pop(name, None)
         os.environ["NS_SIGNING_KEY"] = seed_b64(self.ed25519)
         os.environ["NS_MLDSA_SIGNING_KEY"] = seed_b64(self.mldsa)
-        version = sr.project_version()
+        self.version = sr.project_version()
         for board in BOARDS:
-            folder = self.dist / board
-            folder.mkdir(parents=True)
-            image = fixture.synthetic_image(sr.BOARDS[board][2], version)
-            (folder / f"network-survey-board-{board}-app.bin").write_bytes(image)
-        self.images = [f"network-survey-board-{board}-{version}.bin" for board in BOARDS]
+            self.write_image(board)
+        self.images = [f"network-survey-board-{board}-{self.version}.bin" for board in BOARDS]
+
+    def write_image(self, board, board_model="own"):
+        """A synthetic build of `board`, with its own board marker by default,
+        the marker of another BoardModel value, or none (None)."""
+        if board_model == "own":
+            board_model = sr.board_model_values()[sr.BOARDS[board][0]]
+        folder = self.dist / board
+        folder.mkdir(parents=True, exist_ok=True)
+        image = fixture.synthetic_image(sr.BOARDS[board][2], self.version, board_model=board_model)
+        (folder / f"network-survey-board-{board}-app.bin").write_bytes(image)
 
     def run_script(self, *args):
         """Runs sign_release.main quietly; returns its exit code (0 = success)
@@ -225,6 +233,68 @@ class SignReleaseTest(unittest.TestCase):
         second.write_text(first_text)
         self.assert_fails(self.verify(), BAD_SIGNATURE)
 
+    # Board marker
+
+    def test_board_model_values_match_the_proto(self):
+        values = sr.board_model_values()
+        self.assertEqual({board: values[model] for board, (model, _, _) in sr.BOARDS.items()}, {
+            "esp32c5-devkitc1": 2, "xiao-esp32c5": 3, "esp32c6-devkitc1": 4,
+            "esp32s3-devkitc1": 5, "esp32c3-devkitm1": 6, "lilygo-tdisplay-c5": 7,
+        })
+        self.assertEqual((values["UNSPECIFIED"], values["OTHER"]), (0, 1))
+
+    def test_board_model_missing_from_the_proto_fails_cleanly(self):
+        boards = dict(sr.BOARDS, **{"new-board": ("NOT_IN_PROTO", "ESP32_C5", 0x17)})
+        with mock.patch.object(sr, "BOARDS", boards):
+            self.assert_fails(self.sign(), "BoardModel NOT_IN_PROTO not found in proto/ns_board.proto")
+            self.assert_fails(self.verify(), "BoardModel NOT_IN_PROTO not found in proto/ns_board.proto")
+
+    def test_board_marker_matches_the_firmware(self):
+        # firmware/main/board_desc.c writes the magic as a little-endian u32.
+        source = (sr.ROOT / "firmware/main/board_desc.c").read_text()
+        self.assertIn("0x4442534EU", source)
+        self.assertEqual((0x4442534E).to_bytes(4, "little"), sr.BOARD_MARKER_MAGIC)
+        self.assertEqual(sr.BOARD_MARKER_OFFSET, 288)
+        self.assertIn('"-u ns_board_desc"', (sr.ROOT / "firmware/main/CMakeLists.txt").read_text())
+
+    def test_board_marker_parsing(self):
+        image = bytearray(fixture.synthetic_image(0x17, self.version, board_model=7))
+        self.assertEqual(sr.board_marker(bytes(image)), 7)
+        self.assertEqual(bytes(image[288:296]), b"NSBD\x01\x00\x07\x00")
+        self.assertIsNone(sr.board_marker(fixture.synthetic_image(0x17, self.version)))
+        self.assertIsNone(sr.board_marker(bytes(image[:300])))
+        image[292] = 0  # version 0 is not a marker
+        self.assertIsNone(sr.board_marker(bytes(image)))
+        image[292] = 2  # later versions keep the board model in place
+        self.assertEqual(sr.board_marker(bytes(image)), 7)
+
+    def test_unmarked_image_needs_allow_unmarked(self):
+        self.write_image(BOARDS[0], board_model=None)
+        self.assert_fails(self.sign(), f"no board marker at offset {sr.BOARD_MARKER_OFFSET}")
+        self.assertFalse((self.out / sr.MANIFEST).exists())
+        self.assertEqual(self.sign("--allow-unmarked", "--public-key", self.ed25519_pub,
+                                   "--mldsa-public-key", self.mldsa_pub), 0)
+        self.assertEqual(self.verify(), 0)  # Releases from before the marker still verify.
+
+    def test_wrong_board_marker_fails_signing(self):
+        # A XIAO ESP32-C5 build (same chip ID) in the DevKitC-1 slot.
+        self.write_image(BOARDS[0], board_model=3)
+        for extra in ((), ("--allow-unmarked",)):
+            with self.subTest(extra=extra):
+                self.assert_fails(self.sign(*extra), "board marker names BoardModel 3, not ESP32_C5_DEVKITC_1 (2)")
+                self.assertFalse((self.out / sr.MANIFEST).exists())
+
+    def test_wrong_board_marker_fails_verify(self):
+        self.sign_ok()
+        data = fixture.synthetic_image(0x17, self.version, board_model=3)
+        name = self.images[0]
+        signature = sr.write_signed(self.out, name, data, self.ed25519, self.mldsa, sr.IMAGE_CONTEXT)
+        manifest = json.loads((self.out / sr.MANIFEST).read_bytes())
+        manifest["images"][0].update(size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                                     signature=base64.b64encode(signature).decode())
+        self.resign_manifest(manifest)
+        self.assert_fails(self.verify(), f"{name}: board marker names BoardModel 3, not ESP32_C5_DEVKITC_1")
+
     # Keys
 
     def test_missing_private_key_fails(self):
@@ -316,6 +386,41 @@ class FixtureTest(unittest.TestCase):
         for image in manifest["images"]:
             expected = fixture.synthetic_image(sr.BOARDS[image["board"]][2], manifest["version"])
             self.assertEqual((fixture.FIXTURE / image["file"]).read_bytes(), expected)
+            self.assertIsNone(sr.board_marker(expected))
+
+    def dev_keys(self):
+        return sr.PublicKeys(sr.load_public_key(fixture.DEV_ED25519_PUBLIC, sr.ED25519),
+                             sr.load_public_key(fixture.DEV_MLDSA_PUBLIC, sr.MLDSA87))
+
+    def test_board_marker_fixture(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            sr.verify_dir(fixture.MARKER_DIR, self.dev_keys())
+        manifest = json.loads((fixture.MARKER_DIR / sr.MANIFEST).read_bytes())
+        self.assertEqual([(i["board"], i["board_model"]) for i in manifest["images"]],
+                         [("lilygo-tdisplay-c5", "LILYGO_T_DISPLAY_C5")])
+        data = (fixture.MARKER_DIR / manifest["images"][0]["file"]).read_bytes()
+        self.assertEqual(data, fixture.synthetic_image(0x17, manifest["version"], board_model=7))
+        self.assertEqual(sr.board_marker(data), 7)
+        self.assertEqual(int.from_bytes(data[12:14], "little"), 0x17)  # The same chip as the other C5 boards.
+
+    def test_negative_fixture_signatures_are_refused(self):
+        keys = self.dev_keys()
+        manifest = (fixture.FIXTURE / sr.MANIFEST).read_bytes()
+
+        def signature(name):
+            text = (fixture.NEGATIVE_DIR / name).read_text()
+            self.assertTrue(text.endswith("\n") and text.count("\n") == 1)
+            data = base64.b64decode(text.strip(), validate=True)
+            self.assertEqual(len(data), 4627)
+            return data
+
+        for name in (fixture.NEGATIVE_IMAGE_CONTEXT, fixture.NEGATIVE_OTHER_PAIR):
+            with self.subTest(file=name), self.assertRaises(sr.InvalidSignature):
+                keys.mldsa.verify(signature(name), manifest, b"ns-scout-firmware-manifest-v1")
+        # Each is a real signature, wrong only in the way its name says.
+        keys.mldsa.verify(signature(fixture.NEGATIVE_IMAGE_CONTEXT), manifest, b"ns-scout-firmware-image-v1")
+        other = sr.load_public_key(fixture.NEGATIVE_DIR / fixture.NEGATIVE_OTHER_PUBLIC, sr.MLDSA87)
+        other.verify(signature(fixture.NEGATIVE_OTHER_PAIR), manifest, b"ns-scout-firmware-manifest-v1")
 
 
 if __name__ == "__main__":

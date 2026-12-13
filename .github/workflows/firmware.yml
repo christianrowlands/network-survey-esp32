@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Passive-only check
         run: scripts/check-passive.sh
@@ -29,10 +29,24 @@ jobs:
       - name: Text check (em dashes, home paths)
         run: scripts/check-text.sh
 
+      - name: Actions and containers are pinned
+        run: |
+          # Every action outside this repository names a full commit SHA, and
+          # every container a digest, so a moved tag cannot change what runs.
+          bad=$(grep -nE '^[[:space:]]*(-[[:space:]]+)?(uses|container):' .github/workflows/*.yml \
+            | grep -vE '(uses|container):[[:space:]]*\./' \
+            | grep -vE 'uses:[[:space:]]*[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$)' \
+            | grep -vE 'container:[[:space:]]*[^@[:space:]]+@sha256:[0-9a-f]{64}([[:space:]]|$)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::pin these to a full commit SHA (actions) or a sha256 digest (containers):"
+            echo "$bad"
+            exit 1
+          fi
+
       - name: Host tests
         run: make -C test/host
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -59,7 +73,7 @@ jobs:
     outputs:
       list: ${{ steps.list.outputs.list }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: list
         run: echo "list=$(scripts/build-all-targets.sh --list | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
 
@@ -67,9 +81,13 @@ jobs:
     needs: boards
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # Tag checked to exist on Docker Hub; keep it in step with the IDF version
-    # named in firmware/README.md.
-    container: espressif/idf:v6.0.1
+    # Pinned by digest, since the release job signs what this image builds.
+    # Keep the tag in step with the IDF version named in firmware/README.md.
+    # Dependabot does not update container images: to move to a new IDF
+    # version (or a rebuilt image), read the tag's index digest with
+    # `docker buildx imagetools inspect espressif/idf:<tag>` and replace both
+    # parts here.
+    container: espressif/idf:v6.0.1@sha256:efc19fae2f52fc6873630c668da26aa834139a063b5fb73a46ebc0dbd217b587
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +98,7 @@ jobs:
       - name: Trust the workspace
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build ${{ matrix.board }}
         shell: bash
@@ -90,7 +108,35 @@ jobs:
           . "$IDF_PATH/export.sh" > /dev/null
           scripts/build-all-targets.sh "$BOARD"
 
-      - uses: actions/upload-artifact@v7
+      - name: Check the board marker
+        shell: bash
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          # firmware/main/board_desc.c must land at image offset 288, where
+          # sign_release.py and the apps read it (docs/release-manifest.md),
+          # and name this board's BoardModel (BOARDS in sign_release.py,
+          # values from the proto). sign_release.py imports `cryptography`
+          # with ML-DSA, which the IDF image need not have, so this check
+          # reads the table as text instead of importing the script.
+          python3 - "$BOARD" "dist/$BOARD/network-survey-board-$BOARD-app.bin" <<'EOF'
+          import re
+          import sys
+          board, image = sys.argv[1], sys.argv[2]
+          boards = dict(re.findall(r'^\s+"([\w-]+)": \("(\w+)",', open("scripts/sign_release.py").read(), re.M))
+          values = {k: int(v) for k, v in re.findall(r"\bBOARD_MODEL_(\w+) = (\d+);", open("proto/ns_board.proto").read())}
+          if board not in boards or boards[board] not in values:
+              sys.exit(f"::error::no BoardModel for {board} in sign_release.py BOARDS and the proto")
+          marker = open(image, "rb").read()[288:296]
+          if marker[0:4] != b"NSBD" or int.from_bytes(marker[4:6], "little") < 1:
+              sys.exit(f"::error::{image} has no board marker at offset 288")
+          found, expected = int.from_bytes(marker[6:8], "little"), values[boards[board]]
+          if found != expected:
+              sys.exit(f"::error::{image} marker names BoardModel {found}, not {boards[board]} ({expected})")
+          print(f"{image}: board marker names {boards[board]} ({expected})")
+          EOF
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware-${{ matrix.board }}
           path: dist/

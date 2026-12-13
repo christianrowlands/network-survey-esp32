@@ -1,0 +1,12 @@
+# Keeps the commit SHAs the workflows pin their actions to up to date. Each
+# PR updates the SHA and its version comment together. Container images
+# (firmware.yml `container:`) are not covered: bump that digest by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

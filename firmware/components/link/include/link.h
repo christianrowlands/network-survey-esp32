@@ -42,7 +42,7 @@ esp_err_t link_init(const link_survey_ops_t *ops, link_status_hook_t status_hook
 // Record sink. Thread-safe and non-blocking (a short lock around trimming,
 // encoding and a copy); not for ISRs. board_time_ms in rec must be monotonic
 // milliseconds (link_mono_ms()); the sink converts it to Unix time once SetTime
-// has arrived, trims a copy to fit the MTU (ns_proto_fit_record), encodes it
+// has arrived (or, with no SetTime since boot, a GPS fix set the clock), trims a copy to fit the MTU (ns_proto_fit_record), encodes it
 // and queues it. When the ring is full the oldest records are dropped (with
 // no phone under the protocol 1.1 orphan policy, this record instead).
 // Returns false if this record was dropped.
@@ -57,7 +57,8 @@ bool link_submit_raw(const ns_board_v1_RawFrame *frame);
 // Monotonic board clock in milliseconds since boot.
 uint64_t link_mono_ms(void);
 
-// Board time for a monotonic time: Unix epoch ms after SetTime, else unchanged.
+// Board time for a monotonic time: Unix epoch ms after SetTime or a GPS fix
+// set the clock (protocol.md section 6, "SetTime"), else unchanged.
 uint64_t link_board_time_ms(uint64_t mono_ms, bool *synced);
 
 // Effective raw snaplen (protocol.md section 9) at the current MTU.

@@ -18,7 +18,7 @@
 typedef enum {
     SC_LIT,      // full brightness
     SC_AMBIENT,  // on external power after the timeout: dimmed, status page
-    SC_DARK,     // backlight off, panel asleep (heartbeat on battery)
+    SC_DARK,     // backlight off, panel asleep (with the optional heartbeat flash on battery)
 } sc_light_t;
 
 // The ui_io events the controller acts on.

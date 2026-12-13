@@ -28,7 +28,11 @@ static const char *TAG = "link";
 static SemaphoreHandle_t s_lock;
 static link_ring_t s_ring;
 static link_stream_t s_stream;
-static uint8_t s_buf[LINK_FRAME_MAX];  // encode buffer, under s_lock
+// One decoded message for every user under s_lock: a record being stored or
+// re-trimmed, the oldest record of the survey, a raw frame being stored. The
+// encode buffers under s_lock are the stream's scratch buffers
+// (link_stream.h), which keep nothing between its calls.
+static link_sink_scratch_t s_scratch;
 static uint32_t s_produced;
 static uint32_t s_produced_seen;
 static uint32_t s_unfit;  // could not be encoded or trimmed: dropped with no rseq
@@ -36,11 +40,6 @@ static uint32_t s_unfit;  // could not be encoded or trimmed: dropped with no rs
 static volatile uint16_t s_fit_payload = DEFAULT_FIT_MTU - LINK_ATT_HEADER;
 static volatile bool s_no_evict;      // orphan policy: drop rather than overwrite
 static volatile bool s_storage_full;  // a record was dropped for s_no_evict
-
-// Records delivered to the phone, for the screen (64-bit, so under a lock).
-static portMUX_TYPE s_sent_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint64_t s_last_sent_ms;
-static uint32_t s_records_sent;
 
 void link_sink_lock(void)
 {
@@ -50,6 +49,18 @@ void link_sink_lock(void)
 void link_sink_unlock(void)
 {
     xSemaphoreGive(s_lock);
+}
+
+link_sink_scratch_t *link_sink_scratch(void)
+{
+    return &s_scratch;
+}
+
+uint8_t *link_sink_encode_buf(void)
+{
+    // fit is written only inside link_stream_build (a refit), which never
+    // runs while a caller encodes into it: both hold s_lock.
+    return s_stream.fit;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,33 +88,48 @@ static uint64_t *record_time(ns_board_v1_Record *rec)
 // s_lock, from link_stream_build.
 static size_t refit(const uint8_t *rec, size_t len, size_t max, uint8_t *out)
 {
-    static ns_board_v1_Record r;
+    ns_board_v1_Record *r = &s_scratch.rec;
     pb_istream_t is = pb_istream_from_buffer(rec, len);
-    if (!pb_decode(&is, ns_board_v1_Record_fields, &r) || !ns_proto_fit_record(&r, max)) {
+    if (!pb_decode(&is, ns_board_v1_Record_fields, r) || !ns_proto_fit_record(r, max)) {
         return 0;
     }
     pb_ostream_t os = pb_ostream_from_buffer(out, LINK_FRAME_MAX);
-    return pb_encode(&os, ns_board_v1_Record_fields, &r) ? os.bytes_written : 0;
+    return pb_encode(&os, ns_board_v1_Record_fields, r) ? os.bytes_written : 0;
+}
+
+// With no SetTime since boot, the first valid GPS fix sets the clock
+// (link_time.h). Its board_time_ms is still monotonic here.
+static void clock_from_gps(const ns_board_v1_Record *rec)
+{
+    if (rec->which_kind != ns_board_v1_Record_gps_tag) {
+        return;
+    }
+    const ns_board_v1_GpsFix *fix = &rec->kind.gps;
+    if (link_clock_accept_gps(link_clock_source(), fix->fix_quality, fix->fix_time_ms)) {
+        link_clock_set_gps(fix->fix_time_ms, fix->board_time_ms);
+    }
 }
 
 bool link_submit_record(const ns_board_v1_Record *rec)
 {
-    static ns_board_v1_Record copy;  // under s_lock
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_produced++;
-    copy = *rec;
-    uint64_t *t = record_time(&copy);
+    clock_from_gps(rec);
+    ns_board_v1_Record *copy = &s_scratch.rec;
+    *copy = *rec;
+    uint64_t *t = record_time(copy);
     bool encoded = false;
     link_store_t stored = LINK_STORE_TOO_LARGE;
     if (t != NULL) {
         bool synced;
         *t = link_board_time_ms(*t, &synced);
-        pb_ostream_t os = pb_ostream_from_buffer(s_buf, sizeof(s_buf));
-        encoded = ns_proto_fit_record(&copy, link_batch_max_record(s_fit_payload)) &&
-                  pb_encode(&os, ns_board_v1_Record_fields, &copy);
+        uint8_t *buf = link_sink_encode_buf();
+        pb_ostream_t os = pb_ostream_from_buffer(buf, LINK_FRAME_MAX);
+        encoded = ns_proto_fit_record(copy, link_batch_max_record(s_fit_payload)) &&
+                  pb_encode(&os, ns_board_v1_Record_fields, copy);
         if (encoded) {
             uint32_t id = s_stream.stream_id;
-            stored = link_stream_store(&s_stream, synced ? LINK_TAG_SYNCED : 0, s_buf, os.bytes_written,
+            stored = link_stream_store(&s_stream, synced ? LINK_TAG_SYNCED : 0, buf, os.bytes_written,
                                        s_no_evict, link_mono_ms());
             if (s_stream.stream_id != id) {
                 link_status_changed();  // a new stream: its Status now (link_stream_announced)
@@ -252,28 +278,38 @@ bool link_sink_take_storage_full(void)
     return full;
 }
 
+void link_sink_survey_started(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    link_stream_survey_started(&s_stream);
+    xSemaphoreGive(s_lock);
+}
+
 int64_t link_sink_oldest_age_ms(void)
 {
-    static uint8_t copy[LINK_FRAME_MAX];  // link task only
-    static ns_board_v1_Record rec;
+    // Read and decoded under s_lock, in the stream's copy buffer and the
+    // shared message (one record, once a second, only while orphaned).
     xSemaphoreTake(s_lock, portMAX_DELAY);
     link_ring_cursor_t c;
-    link_ring_cursor_tail(&s_ring, &c);
     uint8_t tag = 0;
-    size_t len = link_ring_cursor_read(&s_ring, &c, copy, sizeof(copy), &tag);
-    xSemaphoreGive(s_lock);
-    pb_istream_t is = pb_istream_from_buffer(copy, len);
-    if (len == 0 || !pb_decode(&is, ns_board_v1_Record_fields, &rec)) {
-        return -1;
+    size_t len = 0;
+    if (link_stream_survey_oldest(&s_stream, &c)) {
+        len = link_ring_cursor_read(&s_ring, &c, s_stream.rec, sizeof(s_stream.rec), &tag);
     }
-    uint64_t *t = record_time(&rec);
+    pb_istream_t is = pb_istream_from_buffer(s_stream.rec, len);
+    uint64_t *t = NULL;
+    if (len > 0 && pb_decode(&is, ns_board_v1_Record_fields, &s_scratch.rec)) {
+        t = record_time(&s_scratch.rec);
+    }
+    uint64_t at = t != NULL ? *t : 0;
+    xSemaphoreGive(s_lock);
     if (t == NULL) {
         return -1;
     }
     // The record's time is Unix ms when its tag says so, else since boot.
     uint64_t mono = link_mono_ms();
     uint64_t now = (tag & LINK_TAG_SYNCED) != 0 ? link_board_time_ms(mono, NULL) : mono;
-    return now > *t ? (int64_t)(now - *t) : 0;
+    return now > at ? (int64_t)(now - at) : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -322,35 +358,6 @@ uint32_t link_sink_take_produced(void)
     return n;
 }
 
-void link_sink_count_sent(uint32_t n)
-{
-    uint64_t now = link_mono_ms();
-    taskENTER_CRITICAL(&s_sent_mux);
-    s_last_sent_ms = now != 0 ? now : 1;
-    s_records_sent += n;
-    taskEXIT_CRITICAL(&s_sent_mux);
-}
-
-void link_sink_reset_sent(void)
-{
-    taskENTER_CRITICAL(&s_sent_mux);
-    s_records_sent = 0;
-    taskEXIT_CRITICAL(&s_sent_mux);
-}
-
-uint64_t link_last_sent_ms(void)
-{
-    taskENTER_CRITICAL(&s_sent_mux);
-    uint64_t t = s_last_sent_ms;
-    taskEXIT_CRITICAL(&s_sent_mux);
-    return t;
-}
-
-uint32_t link_records_sent(void)
-{
-    return s_records_sent;  // one aligned word: no lock needed to read
-}
-
 // Stream ids: the hardware generator, with the microsecond time mixed in.
 // The id is drawn at the first Hello (link_stream_id), when the radio is on
 // and the generator is truly random; the time of that Hello varies from
@@ -370,14 +377,19 @@ esp_err_t link_sink_init(void)
     uint8_t *raw_buf = link_alloc_raw_ring(&raw_size);
     uint8_t *rec_buf = link_alloc_record_ring(&rec_size, &rec_psram);
     s_lock = xSemaphoreCreateMutex();
-    if (rec_buf == NULL || raw_buf == NULL || s_lock == NULL) {
-        ESP_LOGE(TAG, "no memory for the rings");
+    if (rec_buf == NULL || s_lock == NULL) {
+        ESP_LOGE(TAG, "no memory for the record ring");
         return ESP_ERR_NO_MEM;
+    }
+    if (raw_buf == NULL) {
+        raw_size = 0;  // Records still work; raw frames are dropped and counted
+        ESP_LOGW(TAG, "no memory for the raw ring: raw frames off");
     }
     link_ring_init(&s_ring, rec_buf, rec_size);
     link_stream_init(&s_stream, &s_ring, stream_random, refit);
     link_sink_raw_init(raw_buf, raw_size);
-    ESP_LOGI(TAG, "record ring %u KiB (%s), raw ring %u KiB", (unsigned)(rec_size / 1024),
-             rec_psram ? "PSRAM" : "internal RAM", (unsigned)(raw_size / 1024));
+    ESP_LOGI(TAG, "record ring %u KiB (%s), raw ring %u KiB, orphan limit %u s", (unsigned)(rec_size / 1024),
+             rec_psram ? "PSRAM" : "internal RAM", (unsigned)(raw_size / 1024),
+             (unsigned)link_session_orphan_max_s());
     return ESP_OK;
 }

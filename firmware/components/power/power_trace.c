@@ -38,6 +38,7 @@ typedef struct {
 static pt_trail_t s_trail;
 static SemaphoreHandle_t s_lock;
 static bool s_ready;
+static uint32_t s_save_failures;  // saves failed in a row (under s_lock)
 
 static const char *stage_name(uint8_t stage)
 {
@@ -58,16 +59,36 @@ static void log_entry(const pt_entry_t *e)
              stage_name(e->stage), (unsigned long)e->a, (unsigned long)e->b);
 }
 
-static void save(void)
+// Returns the first failing step's error: open, write, then commit.
+static esp_err_t save(void)
 {
     nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        return;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
     }
-    if (nvs_set_blob(h, KEY, &s_trail, sizeof(s_trail)) == ESP_OK) {
-        (void)nvs_commit(h);
+    err = nvs_set_blob(h, KEY, &s_trail, sizeof(s_trail));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
     }
     nvs_close(h);
+    return err;
+}
+
+// Under s_lock. A full or failing NVS stops the trail, so say so: on the
+// first failure and then at each power of two (a few lines a day at one note
+// every 5 minutes), and once when saving works again.
+static void note_save_result(esp_err_t err)
+{
+    if (err != ESP_OK) {
+        uint32_t n = ++s_save_failures;
+        if ((n & (n - 1)) == 0) {
+            ESP_LOGW(TAG, "trail not saved: %s (%lu failures)", esp_err_to_name(err), (unsigned long)n);
+        }
+    } else if (s_save_failures != 0) {
+        ESP_LOGW(TAG, "trail saved again after %lu failures", (unsigned long)s_save_failures);
+        s_save_failures = 0;
+    }
 }
 
 void power_trace_boot(void)
@@ -75,11 +96,24 @@ void power_trace_boot(void)
     s_lock = xSemaphoreCreateMutex();
     nvs_handle_t h;
     size_t len = sizeof(s_trail);
-    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK || nvs_get_blob(h, KEY, &s_trail, &len) != ESP_OK ||
-        len != sizeof(s_trail) || s_trail.next >= TRACE_N) {
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    bool ok = false;
+    if (err == ESP_OK) {
+        err = nvs_get_blob(h, KEY, &s_trail, &len);
+        nvs_close(h);
+        ok = err == ESP_OK && len == sizeof(s_trail) && s_trail.next < TRACE_N;
+    }
+    if (!ok) {
+        // No log for "no trail yet" (the first boot, or a namespace without it).
+        if (err == ESP_ERR_NVS_INVALID_LENGTH || (err == ESP_OK && len != sizeof(s_trail))) {
+            ESP_LOGW(TAG, "stored trail discarded: size changed");
+        } else if (err == ESP_OK) {
+            ESP_LOGW(TAG, "stored trail discarded: corrupt");
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "stored trail discarded: %s", esp_err_to_name(err));
+        }
         memset(&s_trail, 0, sizeof(s_trail));
     } else {
-        nvs_close(h);
         ESP_LOGW(TAG, "power trail before this boot (oldest first):");
         for (int i = 0; i < TRACE_N; i++) {
             const pt_entry_t *e = &s_trail.e[(s_trail.next + i) % TRACE_N];
@@ -112,7 +146,7 @@ void power_trace_note(pt_stage_t stage, uint32_t a, uint32_t b)
     e->a = a;
     e->b = b;
     s_trail.next = (uint16_t)((s_trail.next + 1) % TRACE_N);
-    save();
+    note_save_result(save());
     xSemaphoreGive(s_lock);
     if (stage != PT_ALIVE) {
         ESP_LOGI(TAG, "noted %s a=0x%08lx b=0x%08lx", stage_name(stage), (unsigned long)a, (unsigned long)b);

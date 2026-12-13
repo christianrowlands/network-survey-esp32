@@ -186,14 +186,15 @@ menu "NS Scout"
             default 20
         config NS_DISPLAY_HEARTBEAT
             bool "Heartbeat flash while the screen is dark on battery"
-            default y
+            default n
             help
-                A colored dot at the top of the screen lights for 100 ms every
-                few seconds, so you can tell the Scout is on and what it is
-                doing: green surveying, amber phone away (double), red error or
-                low battery, magenta updating, blue connected, white no phone.
-                Costs about 0.3 to 2 mA on average. Off: the screen stays fully
-                dark until a button press or an event.
+                Off (the default): the screen stays fully dark on battery
+                until a button press or an event; press a button to see the
+                status. On: a colored dot at the top of the screen lights for
+                100 ms every few seconds, so you can tell the Scout is on and
+                what it is doing: green surveying, amber phone away (double),
+                red error or low battery, magenta updating, blue connected,
+                white no phone. Costs about 0.3 to 2 mA on average.
         config NS_DISPLAY_HEARTBEAT_BRIGHTNESS
             int "Heartbeat backlight level (1 to 16)"
             depends on NS_DISPLAY_HEARTBEAT

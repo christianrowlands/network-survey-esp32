@@ -66,6 +66,11 @@ typedef struct {
     link_ring_cursor_t lstart;  // at live_start, for the unsent byte count
     uint64_t live_since_ms;     // when the oldest unsent live record was stored
 
+    // The current survey: its first record (link_stream_survey_started).
+    // Records below it are held from an earlier survey.
+    bool survey_on;
+    link_ring_cursor_t survey;
+
     // The built Records frame not yet handed to the BLE stack.
     bool pend;
     bool pend_acked;  // built for acked delivery: its records are still stored
@@ -74,7 +79,10 @@ typedef struct {
     uint32_t pend_count;
     link_ring_cursor_t pend_at;
 
-    uint8_t rec[LINK_FRAME_MAX];  // copy and re-trim buffers
+    // Copy and re-trim buffers. Only link_stream_build uses them, and keeps
+    // nothing in them between calls: the caller may use both as scratch
+    // under the same lock between calls (link_sink.c does).
+    uint8_t rec[LINK_FRAME_MAX];
     uint8_t fit[LINK_FRAME_MAX];
 } link_stream_t;
 
@@ -128,6 +136,9 @@ bool link_stream_acked(const link_stream_t *s, uint16_t conn);
 // Builds one Records frame for conn into buf (sequence 0): live records
 // first with acked delivery, else the oldest. Returns its length and record
 // count, 0 when there is nothing to send now or a built frame is pending.
+// A connection without acked delivery gets nothing while another one holds
+// an acked session: its 1.0 path would take records out of the ring that
+// the acked phone has not acknowledged.
 size_t link_stream_build(link_stream_t *s, uint16_t conn, uint8_t *buf, size_t payload, uint64_t now_ms,
                          int *count);
 
@@ -157,6 +168,27 @@ size_t link_stream_unsent_bytes(link_stream_t *s);
 
 // Nothing stored is waiting to be sent on the session.
 bool link_stream_all_sent(link_stream_t *s);
+
+// A survey started: records stored from now on belong to it. Records held
+// from an earlier survey stay stored and are sent as before.
+static inline void link_stream_survey_started(link_stream_t *s)
+{
+    link_ring_cursor_head(s->ring, &s->survey);
+    s->survey_on = true;
+}
+
+// The oldest stored record of the current survey (any stored record before
+// the first link_stream_survey_started). False when none is stored.
+static inline bool link_stream_survey_oldest(link_stream_t *s, link_ring_cursor_t *out)
+{
+    if (s->survey_on) {
+        link_ring_cursor_fix(s->ring, &s->survey);  // freed or evicted: the oldest
+        *out = s->survey;
+    } else {
+        link_ring_cursor_tail(s->ring, out);
+    }
+    return out->rseq < link_ring_next_rseq(s->ring);
+}
 
 #ifdef __cplusplus
 }

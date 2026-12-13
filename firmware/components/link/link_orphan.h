@@ -8,6 +8,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ns_board.pb.h"
@@ -18,6 +19,10 @@ extern "C" {
 
 // The protocol 1.0 rule: stop this long after the phone left.
 #define LINK_ORPHAN_TIMEOUT_MS (5u * 60u * 1000u)
+
+// Sparse capture rate the orphan hard limit assumes for the record ring:
+// a ring holds ring_bytes / LINK_ORPHAN_SPARSE_BPS seconds of it.
+#define LINK_ORPHAN_SPARSE_BPS 128u
 
 // The last bonded phone's Hello.
 typedef struct {
@@ -48,6 +53,12 @@ bool link_orphan_acked_rule(const link_orphan_phone_t *ph);
 // orphaned, else 0 (at least 1 while orphaned).
 ns_board_v1_StopReason link_orphan_step(link_orphan_t *o, const link_orphan_phone_t *ph, const link_orphan_in_t *in,
                                         int64_t now_ms, uint32_t max_s, uint32_t *left_ms);
+
+// The hard limit (HelloResult.orphan_max_s) for a build option of config_s
+// and a record ring of ring_bytes: never above the time the ring holds at
+// LINK_ORPHAN_SPARSE_BPS, never below the 1.0 rule's 5 minutes, never above
+// config_s. Every ring of 2 MiB or more keeps the 4 hour default.
+uint32_t link_orphan_max_s(uint32_t config_s, size_t ring_bytes);
 
 // New records must not overwrite stored ones: orphaned under the 1.1 rules.
 bool link_orphan_no_evict(const link_orphan_t *o, const link_orphan_phone_t *ph);

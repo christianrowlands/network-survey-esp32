@@ -1,6 +1,7 @@
 // Memory for the record and raw rings. The record ring tries a ladder of
 // PSRAM sizes (link_tune.h) and logs what it got, so a failed large
-// allocation never silently becomes the 40x smaller internal ring.
+// allocation never silently becomes the much smaller internal ring. Short of
+// internal RAM, both rings shrink rather than keep the link from starting.
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -10,9 +11,7 @@
 
 static const char *TAG = "link";
 
-#define RING_INTERNAL (24 * 1024)
 #define RAW_RING_PSRAM (128 * 1024)
-#define RAW_RING_INTERNAL (6 * 1024)
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define INTERNAL_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 
@@ -31,13 +30,34 @@ static void log_psram(const char *when)
              (unsigned)(heap_caps_get_largest_free_block(PSRAM_CAPS) / 1024));
 }
 
+// Internal RAM sizes, largest first, 0-terminated.
+static const size_t s_rec_internal[] = {24 * 1024, 16 * 1024, 8 * 1024, 0};
+static const size_t s_raw_internal[] = {6 * 1024, 3 * 1024, 0};
+
+// The first size of sizes that internal RAM can hold.
+static uint8_t *alloc_internal(const size_t *sizes, const char *what, size_t *size)
+{
+    for (int i = 0; sizes[i] != 0; i++) {
+        uint8_t *buf = heap_caps_malloc(sizes[i], INTERNAL_CAPS);
+        if (buf != NULL) {
+            *size = sizes[i];
+            if (i > 0) {
+                ESP_LOGW(TAG, "%s ring %u KiB of internal RAM, below the %u KiB wanted", what,
+                         (unsigned)(sizes[i] / 1024), (unsigned)(sizes[0] / 1024));
+            }
+            return buf;
+        }
+    }
+    *size = 0;
+    return NULL;
+}
+
 uint8_t *link_alloc_raw_ring(size_t *size)
 {
     uint8_t *buf = heap_caps_malloc(RAW_RING_PSRAM, PSRAM_CAPS);
     *size = RAW_RING_PSRAM;
     if (buf == NULL) {
-        buf = heap_caps_malloc(RAW_RING_INTERNAL, INTERNAL_CAPS);
-        *size = RAW_RING_INTERNAL;
+        buf = alloc_internal(s_raw_internal, "raw", size);
     }
     return buf;
 }
@@ -71,10 +91,9 @@ uint8_t *link_alloc_record_ring(size_t *size, bool *in_psram)
         }
     }
     if (have_psram) {
-        ESP_LOGE(TAG, "no PSRAM block for a record ring of 1 MiB or more (%u KiB kept free): internal ring",
-                 (unsigned)(PSRAM_RESERVE / 1024));
+        ESP_LOGE(TAG, "no PSRAM block for a record ring of %u KiB or more (%u KiB kept free): internal ring",
+                 (unsigned)(LINK_RING_MIN_PSRAM / 1024), (unsigned)(PSRAM_RESERVE / 1024));
     }
     *in_psram = false;
-    *size = RING_INTERNAL;
-    return heap_caps_malloc(RING_INTERNAL, INTERNAL_CAPS);
+    return alloc_internal(s_rec_internal, "record", size);
 }

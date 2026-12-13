@@ -280,7 +280,10 @@ Writes are not framed:
 
 The board keeps a bounded ring buffer of encoded records. Capture never waits
 for BLE. Status and Control traffic take priority over Records, and Records
-take priority over Raw.
+take priority over Raw. (The reference firmware keeps a share of the BLE
+stack's transmit buffers free for Status and Control; while fewer are free it
+still sends one Records frame a second, so buffer counts that stop moving can
+slow Records but never stall them.)
 
 - **Without acked delivery** (protocol 1.0, or a phone that does not ask for
   it): a record leaves the ring when the BLE stack accepts the notification
@@ -342,9 +345,12 @@ phone that completed a compatible `Hello`:
   5 minutes after the phone left (`STOP_REASON_ORPHAN_TIMEOUT`). This is the
   1.0 rule.
 - **Otherwise,** the first of:
-  - **Location window** (`STOP_REASON_LOCATION_WINDOW`): the oldest stored
-    record the phone has not acknowledged is `location_window_s` old. The
-    phone can no longer place older records with its own location history.
+  - **Location window** (`STOP_REASON_LOCATION_WINDOW`): the oldest record
+    stored since the survey started that the phone has not acknowledged is
+    `location_window_s` old. The phone can no longer place older records with
+    its own location history. Records held from an earlier survey (stored
+    before this survey's `Start` and still not acknowledged) are kept and
+    sent as usual, but do not count here, so they never stop a new survey.
     A board with a GPS receiver (`BoardInfo.gps_present`) skips this rule,
     since its records come with its own fixes.
   - **Storage full** (`STOP_REASON_STORAGE_FULL`): the next record would
@@ -353,7 +359,12 @@ phone that completed a compatible `Hello`:
     `dropped_records`), and stops.
   - **Hard limit** (`STOP_REASON_ORPHAN_LIMIT`): `HelloResult.orphan_max_s`
     after the phone left, so a board that is truly abandoned still stops.
-    The reference firmware sets it with a build option (4 hours by default).
+    The reference firmware sets it with a build option (4 hours by default),
+    cut to the time its record ring holds at 128 bytes a second and never
+    below 5 minutes: every ring of 2 MiB or more keeps 4 hours, a 1 MiB ring
+    gives 8192 s, and a board with only a small internal ring (no PSRAM, 24
+    KiB) reports 300 s. Storage full still applies first: a small ring can
+    fill in seconds of dense capture.
 
 The board reports why its last survey ended in `BoardStatus.stop_reason`, so a
 phone that reconnects to an idle board can tell the user. After any stop
@@ -452,7 +463,7 @@ Response: `RESULT_CODE_OK` when the majors match, else
 | 9 | `resume_rseq` | uint32 | 1.1: the first `rseq` the board will send as backlog on this connection. |
 | 10 | `first_available_rseq` | uint32 | 1.1: the oldest stored record. Lower `rseq` values of this stream are gone. |
 | 11 | `next_rseq` | uint32 | 1.1: the `rseq` the next stored record will get. |
-| 12 | `orphan_max_s` | uint32 | 1.1: the longest the board surveys with no phone, in seconds (section 5). |
+| 12 | `orphan_max_s` | uint32 | 1.1: the longest the board surveys with no phone, in seconds (section 5). Smaller on a board with a small record ring. |
 
 Fields 8 to 12 are set only when `records_ack` is true. An app decides on
 acked delivery from `records_ack` alone, never from the board's minor version:
@@ -471,6 +482,15 @@ then on every `board_time_ms` is Unix epoch milliseconds and `time_synced` is
 true. Send it after every Hello. Response: `OK`. A time before
 1000000000000 (September 2001) or after 4102444800000 (2100-01-01) is
 answered with `INVALID_ARGUMENT` and leaves the board's clock unchanged.
+
+**GPS time.** A board with a GPS receiver whose clock no `SetTime` has set
+since boot sets it once from the first valid fix it stores (GGA quality 1 to
+5, with a UTC date from RMC, inside the range above), and `time_synced`
+becomes true from that record on. Later fixes never move it. `SetTime` always
+wins: it sets the clock whatever set it before, and one that arrives after a
+GPS-set clock can step record times by the difference (NMEA arrives after the
+fix it reports, so a GPS-set clock trails UTC by up to a few hundred
+milliseconds). `time_synced` keeps its meaning: Unix epoch milliseconds.
 
 The write takes about one connection interval to arrive, so board time trails
 phone time by tens of milliseconds. The app may add half of a measured `Ping`
@@ -577,7 +597,11 @@ Response: `OK` with `PingResult`:
 
 Never answered, in any state: no `ControlResponse` is sent, and the ATT write
 response is the only confirmation. Send `request_id` 0. Rules in section 8,
-"Acknowledging".
+"Acknowledging". The reference firmware applies an `AckRecords` as soon as it
+arrives, even while an earlier response waits for its indication to be
+confirmed, so acks never queue behind other Control traffic. A write taken
+that early that carries field 13 but does not decode is dropped without a
+`ControlResponse`.
 
 ## 7. Status
 
@@ -650,7 +674,10 @@ live view stays live while it catches up.
 answers `HelloResult.records_ack` true, and acked delivery is on for that
 connection until it ends or the phone sends another `Hello`. Otherwise the
 connection works exactly as in 1.0: records leave the ring when sent, oldest
-first, without `first_rseq`. A 1.0 board ignores the new `Hello` fields and
+first, without `first_rseq`. While one connection has acked delivery, a
+second connection without it gets no Records at all (it would take records
+out of the ring that the acked phone has not acknowledged); it is served as
+in 1.0 once the acked connection ends. A 1.0 board ignores the new `Hello` fields and
 answers without `records_ack`, so a 1.1 app falls back on its own.
 
 **Record stream and `rseq`.**
@@ -882,10 +909,11 @@ static encode buffer avoids holding a full `RecordBatch` struct on a task
 stack.
 
 **Time.** Capture stamps records on the board's monotonic clock. Once `SetTime`
-has arrived, the board converts each record to Unix epoch milliseconds as it
-queues it. Records queued before that keep milliseconds since boot. A batch
-never mixes the two, so all records in one batch share the time base in
-`time_synced`.
+has arrived (or, with no `SetTime` since boot, a GPS fix set the clock:
+section 6, "SetTime"), the board converts each record to Unix epoch
+milliseconds as it queues it. Records queued before that keep milliseconds
+since boot. A batch never mixes the two, so all records in one batch share the
+time base in `time_synced`.
 
 **Aggregation.** Wi-Fi observations are summaries over one channel dwell: the
 board collects frames while it listens on a channel and emits one observation

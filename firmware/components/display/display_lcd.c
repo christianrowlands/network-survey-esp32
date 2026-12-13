@@ -4,6 +4,10 @@
 
 #include "display_internal.h"
 
+#include <stdatomic.h>
+
+#include "display_seq.h"
+
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_check.h"
@@ -41,14 +45,20 @@ static uint8_t s_step;          // current AW9364 step, 0 = off
 static int64_t s_bl_low_us;     // when EN last went low
 static bool s_asleep;           // the panel is in sleep in mode
 static int64_t s_sleep_cmd_us;  // when the last sleep in or out went out
-// A chunk is on its way to the panel; the SPI done interrupt clears it.
-static volatile bool s_dma_busy;
+// Chunks handed to the panel (display task only) and chunks the SPI done
+// interrupt has completed. Each chunk completes exactly once, from its own
+// interrupt (or from flush when nothing was queued), so a late interrupt
+// only brings s_done up to date and never completes the next chunk.
+static uint32_t s_sent;
+static _Atomic uint32_t s_done;
 static SemaphoreHandle_t s_dma_done;
 static bool s_ready;  // display_lcd_init has run: the wake screen may bring it up early
 
-// A chunk of 40 lines takes under 2 ms at 40 MHz. Far past that, the done
-// interrupt is not coming: give up on the chunk rather than hang the task
-// (and the power button and automatic off with it).
+// A chunk of 40 lines takes under 2 ms at 40 MHz. Far past that, flush_wait
+// stops waiting for the done interrupt and lets LVGL go on. This only keeps
+// flush_wait itself from hanging: esp_lcd drains every queued transfer with
+// portMAX_DELAY before the next command, so a transfer that is truly lost
+// still blocks the next draw_bitmap.
 #define FLUSH_TIMEOUT_MS 500
 
 typedef struct {
@@ -239,39 +249,47 @@ void display_lcd_prepare_deep_sleep(void)
     }
 }
 
+// SPI completes color transfers in order, with one done callback per
+// transfer (esp_lcd sets it on the last segment only), so counting is exact.
+// No lv_display_flush_ready here: with a flush_wait_cb, LVGL 9.2 clears its
+// flushing flag itself once flush_wait returns (lv_refr.c, wait_for_flushing).
+// Check that again if LVGL is upgraded.
 static bool on_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *edata, void *ctx)
 {
     (void)io;
     (void)edata;
+    (void)ctx;
     BaseType_t woken = pdFALSE;
-    s_dma_busy = false;
-    lv_display_flush_ready((lv_display_t *)ctx);
+    atomic_fetch_add(&s_done, 1);
     xSemaphoreGiveFromISR(s_dma_done, &woken);
     return woken == pdTRUE;
 }
 
 // LVGL calls this instead of spinning until a chunk is sent; it must return
-// only when the transfer is done.
+// only when the transfer is done. On the timeout it returns without touching
+// s_done: if the interrupt comes late it completes its own chunk, and the
+// next chunk still waits for its own. Setting s_done = s_sent here would
+// bring back the double completion.
 static void flush_wait(lv_display_t *disp)
 {
+    (void)disp;
     int64_t give_up_us = esp_timer_get_time() + (int64_t)FLUSH_TIMEOUT_MS * 1000;
-    while (s_dma_busy) {
+    while (display_seq_before(atomic_load(&s_done), s_sent)) {
         xSemaphoreTake(s_dma_done, pdMS_TO_TICKS(20));
-        if (s_dma_busy && esp_timer_get_time() >= give_up_us) {
+        if (display_seq_before(atomic_load(&s_done), s_sent) && esp_timer_get_time() >= give_up_us) {
             ESP_LOGE(TAG, "no flush done after %d ms: chunk dropped", FLUSH_TIMEOUT_MS);
-            s_dma_busy = false;
-            lv_display_flush_ready(disp);
+            return;
         }
     }
 }
 
 static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
+    (void)disp;
     lv_draw_sw_rgb565_swap(px, lv_area_get_size(area));  // the panel takes big endian
-    s_dma_busy = true;
+    s_sent++;
     if (esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, px) != ESP_OK) {
-        s_dma_busy = false;  // nothing queued, so no done interrupt will come
-        lv_display_flush_ready(disp);
+        atomic_fetch_add(&s_done, 1);  // nothing queued, so no done interrupt will come
     }
 }
 

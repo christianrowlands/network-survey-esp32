@@ -1,5 +1,5 @@
 // Host tests for link tuning: the record ring's PSRAM fallback ladder, the
-// LL PDU alignment of Records frames (link_tune.h) and the connection
+// LL PDU alignment of Records frames, the transmit gate (link_tune.h) and the connection
 // interval policy with its hysteresis, rate limit and refusal backoff
 // (link_conn_policy.h).
 
@@ -31,31 +31,38 @@ static int s_checks;
 
 static void test_ladder(void)
 {
-    const size_t four[] = {4 * MIB, 3 * MIB, 2 * MIB, 1 * MIB, 0};
-    for (int i = 0; i < 5; i++) {
+    const size_t four[] = {4 * MIB, 3 * MIB, 2 * MIB, 1 * MIB, 512 * KIB, 256 * KIB, 128 * KIB, 0};
+    for (int i = 0; i < 8; i++) {
         CHECK_EQ(link_ring_ladder(4 * MIB, i), four[i]);
     }
-    const size_t odd[] = {3584 * KIB, 3 * MIB, 2 * MIB, 1 * MIB, 0};
-    for (int i = 0; i < 5; i++) {
+    const size_t odd[] = {3584 * KIB, 3 * MIB, 2 * MIB, 1 * MIB, 512 * KIB, 256 * KIB, 128 * KIB, 0};
+    for (int i = 0; i < 8; i++) {
         CHECK_EQ(link_ring_ladder(3584 * KIB, i), odd[i]);
     }
-    CHECK_EQ(link_ring_ladder(1 * MIB, 0), 1 * MIB);
-    CHECK_EQ(link_ring_ladder(1 * MIB, 1), 0);
-    CHECK_EQ(link_ring_ladder(512 * KIB, 0), 512 * KIB);
-    CHECK_EQ(link_ring_ladder(512 * KIB, 1), 0);
+    // A 1 MiB top continues by halving; a smaller top only below itself.
+    const size_t one[] = {1 * MIB, 512 * KIB, 256 * KIB, 128 * KIB, 0};
+    for (int i = 0; i < 5; i++) {
+        CHECK_EQ(link_ring_ladder(1 * MIB, i), one[i]);
+    }
+    const size_t half[] = {512 * KIB, 256 * KIB, 128 * KIB, 0};
+    for (int i = 0; i < 4; i++) {
+        CHECK_EQ(link_ring_ladder(512 * KIB, i), half[i]);
+    }
+    CHECK_EQ(link_ring_ladder(384 * KIB, 1), 256 * KIB);
+    CHECK_EQ(link_ring_ladder(128 * KIB, 1), 0);
     CHECK_EQ(link_ring_ladder(0, 0), 0);
     CHECK_EQ(link_ring_ladder(4 * MIB, -1), 0);
-    // Every ladder strictly decreases and ends.
+    // Every ladder strictly decreases and ends at the smallest PSRAM ring.
     for (size_t top = 1 * MIB; top <= 7 * MIB; top += 256 * KIB) {
         size_t prev = (size_t)-1;
         int n = 0;
         for (size_t s; (s = link_ring_ladder(top, n)) != 0; n++) {
             CHECK(s < prev);
-            CHECK(s >= LINK_RING_STEP);
+            CHECK(s >= LINK_RING_MIN_PSRAM);
             prev = s;
         }
-        CHECK_EQ(prev, LINK_RING_STEP);
-        CHECK(n <= 8);
+        CHECK_EQ(prev, LINK_RING_MIN_PSRAM);
+        CHECK(n <= 11);
     }
 }
 
@@ -91,7 +98,12 @@ static void test_pick(void)
     CHECK_EQ(pick(4 * MIB, 4608 * KIB, 4608 * KIB, 1 * MIB), 3 * MIB);
     CHECK_EQ(pick(4 * MIB, 6 * MIB, 2560 * KIB, 1 * MIB), 2 * MIB);  // fragmented
     CHECK_EQ(pick(4 * MIB, 2 * MIB, 2 * MIB, 1 * MIB), 1 * MIB);
-    CHECK_EQ(pick(4 * MIB, 1536 * KIB, 1536 * KIB, 1 * MIB), 0);  // internal ring
+    // Under 2 MiB free (a 2 MiB PSRAM part): half a MiB or less, not the
+    // internal ring.
+    CHECK_EQ(pick(4 * MIB, 1946 * KIB, 1900 * KIB, 1 * MIB), 512 * KIB);
+    CHECK_EQ(pick(4 * MIB, 1536 * KIB, 1536 * KIB, 1 * MIB), 512 * KIB);
+    CHECK_EQ(pick(4 * MIB, 1300 * KIB, 1300 * KIB, 1 * MIB), 256 * KIB);
+    CHECK_EQ(pick(4 * MIB, 1100 * KIB, 1100 * KIB, 1 * MIB), 0);  // internal ring
     CHECK_EQ(pick(4 * MIB, 0, 0, 1 * MIB), 0);                    // no PSRAM
     CHECK_EQ(pick(7 * MIB, 8 * MIB, 8 * MIB, 1 * MIB), 7 * MIB);
 }
@@ -135,6 +147,74 @@ static void test_align_sweep(void)
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Transmit gate
+
+static void test_tx_reserve(void)
+{
+    CHECK_EQ(link_tx_reserve(0), 0);
+    CHECK_EQ(link_tx_reserve(-3), 0);
+    CHECK_EQ(link_tx_reserve(1), 0);
+    CHECK_EQ(link_tx_reserve(8), 4);    // at most half: the gate can open
+    CHECK_EQ(link_tx_reserve(20), 10);
+    CHECK_EQ(link_tx_reserve(40), 10);  // the minimum
+    CHECK_EQ(link_tx_reserve(64), 16);  // the T-Display's msys totals: unchanged
+    CHECK_EQ(link_tx_reserve(200), 50);
+    for (int total = 1; total <= 400; total++) {
+        int r = link_tx_reserve(total);
+        CHECK(r <= total / 2);
+        CHECK(r >= 0);
+        int64_t since = -1;
+        CHECK(link_tx_gate_step(&since, total, r, 0) == LINK_TX_OPEN);  // a full pool always opens it
+    }
+}
+
+static void test_tx_gate(void)
+{
+    const int64_t M = LINK_TX_GATE_MAX_MS;
+    int64_t since = -1;
+    CHECK(link_tx_gate_step(&since, 16, 16, 0) == LINK_TX_OPEN);
+    CHECK_EQ(since, -1);
+    CHECK(link_tx_gate_step(&since, 0, 0, 5) == LINK_TX_OPEN);  // no reserve
+    // First refusal starts the timer; no probe before a full period.
+    CHECK(link_tx_gate_step(&since, 15, 16, 100) == LINK_TX_CLOSED);
+    CHECK_EQ(since, 100);
+    CHECK(link_tx_gate_step(&since, 15, 16, 100 + M - 1) == LINK_TX_CLOSED);
+    CHECK(link_tx_gate_step(&since, 15, 16, 100 + M) == LINK_TX_PROBE);
+    // A probe restarts the timer: the very next frame waits a period again.
+    CHECK_EQ(since, 100 + M);
+    CHECK(link_tx_gate_step(&since, 15, 16, 100 + M) == LINK_TX_CLOSED);
+    CHECK(link_tx_gate_step(&since, 0, 16, 100 + 2 * M - 1) == LINK_TX_CLOSED);
+    CHECK(link_tx_gate_step(&since, 0, 16, 100 + 2 * M) == LINK_TX_PROBE);
+    // Recovery opens it and clears the timer; a new refusal starts over.
+    CHECK(link_tx_gate_step(&since, 16, 16, 100 + 2 * M + 1) == LINK_TX_OPEN);
+    CHECK_EQ(since, -1);
+    CHECK(link_tx_gate_step(&since, 3, 16, 100 + 2 * M + 2) == LINK_TX_CLOSED);
+    CHECK(link_tx_gate_step(&since, 3, 16, 100 + 2 * M + 3) == LINK_TX_CLOSED);
+
+    // Sustained saturation over a minute, one decision per millisecond: at
+    // most one probe per period, and never none for longer than a period
+    // plus one decision (Records never stall).
+    since = -1;
+    int probes = 0;
+    int64_t last = 0;
+    int64_t worst_gap = 0;
+    for (int64_t t = 0; t <= 60000; t++) {
+        if (link_tx_gate_step(&since, 1, 16, t) == LINK_TX_PROBE) {
+            if (probes > 0 && t - last < M) {
+                CHECK(false);
+            }
+            if (t - last > worst_gap) {
+                worst_gap = t - last;
+            }
+            last = t;
+            probes++;
+        }
+    }
+    CHECK_EQ(probes, 60);
+    CHECK(worst_gap <= M);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,6 +484,8 @@ int main(void)
     test_pick();
     test_align_cases();
     test_align_sweep();
+    test_tx_reserve();
+    test_tx_gate();
     test_config();
     test_live_satisfied();
     test_live_request();

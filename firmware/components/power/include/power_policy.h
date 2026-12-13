@@ -107,8 +107,8 @@ typedef struct {
 typedef struct {
     uint64_t idle_since_ms;
     bool started;
-    bool holding;            // holding_records was true on the last tick
-    uint64_t hold_since_ms;  // when it became true
+    bool holding;            // a hold window has begun since the last survey
+    uint64_t hold_since_ms;  // when it began (the first held tick after the stop)
 } pwr_auto_off_state_t;
 
 void pwr_auto_off_init(pwr_auto_off_state_t *a, uint64_t now_ms);
@@ -120,10 +120,13 @@ void pwr_auto_off_reset(pwr_auto_off_state_t *a, uint64_t now_ms);
 // Called often (every display tick). timeout_ms is CONFIG_NS_AUTO_OFF_MIN in
 // ms, 0 disables the automatic off. hold_ms is CONFIG_NS_AUTO_OFF_HOLD_MIN in
 // ms: held records keep the board on for at most that long from when the
-// hold began (0: they do not), and the idle time counts from the end of the
-// hold. The critical battery cut-off does not wait for held records. left_ms
-// (may be NULL) receives the time until the board turns off, 0 when there is
-// no countdown. The warning starts PWR_AUTO_OFF_WARN_MS before the end.
+// hold began after the last survey (0: they do not), and the idle time counts
+// from the end of the hold. A later stop (after a new survey) gets its own
+// window; holding that drops and returns without a survey (an update attempt,
+// a phone change) does not restart it. The critical battery cut-off does not
+// wait for held records. left_ms (may be NULL) receives the time until the
+// board turns off, 0 when there is no countdown. The warning starts
+// PWR_AUTO_OFF_WARN_MS before the end.
 pwr_auto_off_t pwr_auto_off_tick(pwr_auto_off_state_t *a, const pwr_activity_t *act, uint64_t now_ms,
                                  uint32_t timeout_ms, uint32_t hold_ms, uint32_t *left_ms);
 

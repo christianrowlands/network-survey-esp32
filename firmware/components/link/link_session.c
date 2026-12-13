@@ -28,6 +28,13 @@ static link_orphan_phone_t s_phone;  // the last bonded phone's compatible Hello
 static volatile uint32_t s_orphan_left_ms;
 static volatile bool s_held;
 
+// Not cached: the ring capacity is fixed once link_sink_init has run, and
+// computing it each time cannot freeze a value read before then.
+uint32_t link_session_orphan_max_s(void)
+{
+    return link_orphan_max_s(ORPHAN_MAX_S, link_sink_ring_capacity());
+}
+
 void link_set_hello_confirm_hook(bool (*confirm)(void))
 {
     s_hello_confirm = confirm;
@@ -58,7 +65,7 @@ void link_session_hello(uint16_t conn, const ns_board_v1_Hello *hello, bool *hel
     // Acked delivery is decided by records_ack alone, never by the minor.
     link_sink_session_begin(conn, hello, r);
     if (r->records_ack) {
-        r->orphan_max_s = ORPHAN_MAX_S;
+        r->orphan_max_s = link_session_orphan_max_s();
     }
     if (gatt_server_link_bonded(conn)) {
         s_phone.acked = hello->records_ack;
@@ -92,13 +99,14 @@ void link_session_tick(bool bonded_phone_connected)
         .storage_full = link_sink_take_storage_full(),
         .oldest_ms = -1,
     };
-    // Only the location window needs the oldest record's age (a decode).
+    // Only the location window needs the oldest record's age (a decode), of
+    // this survey's records only (link_sink_oldest_age_ms).
     if (surveying && !bonded_phone_connected && link_orphan_acked_rule(&s_phone) && !in.gps) {
         in.oldest_ms = link_sink_oldest_age_ms();
     }
     uint32_t left = 0;
     ns_board_v1_StopReason why =
-        link_orphan_step(&s_orphan, &s_phone, &in, (int64_t)link_mono_ms(), ORPHAN_MAX_S, &left);
+        link_orphan_step(&s_orphan, &s_phone, &in, (int64_t)link_mono_ms(), link_session_orphan_max_s(), &left);
     if (why != ns_board_v1_StopReason_STOP_REASON_NONE) {
         ESP_LOGW(TAG, "no phone, stopping the survey: %s; %u records kept for the phone", reason_name(why),
                  (unsigned)link_sink_stored_records());

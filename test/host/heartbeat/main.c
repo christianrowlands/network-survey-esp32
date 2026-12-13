@@ -1,7 +1,8 @@
 // Host tests for the heartbeat flash: the color, rhythm and period for each
 // board state, when it stays dark, how long the panel is awake, and when the
-// next flash is due. Built twice by the Makefile: with the heartbeat on (the
-// default) and with -DHB_TEST_DISABLED, where it must never flash.
+// next flash is due. Built twice by the Makefile: with the heartbeat on
+// (CONFIG_NS_DISPLAY_HEARTBEAT=1, an opt-in) and with -DHB_TEST_DISABLED, where
+// it must never flash.
 
 #include <stdio.h>
 #include <string.h>

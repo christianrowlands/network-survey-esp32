@@ -53,6 +53,15 @@ BOARDS = {
     "esp32c3-devkitm1": ("ESP32_C3_GENERIC", "ESP32_C3", 0x05),
 }
 
+# Board marker (firmware/main/board_desc.c): the custom app descriptor that
+# ESP-IDF places right after esp_app_desc_t, at a fixed image offset. Layout:
+# u32 magic (the bytes "NSBD"), u16 version, u16 BoardModel value, 24
+# reserved bytes. Later versions keep the first 8 bytes and may only use the
+# reserved ones. Images built before the marker existed have none.
+BOARD_MARKER_OFFSET = 24 + 8 + 256
+BOARD_MARKER_MAGIC = b"NSBD"
+BOARD_MARKER_SIZE = 32
+
 # The two public keys of one named key pair (release, backup or dev).
 PublicKeys = namedtuple("PublicKeys", "ed25519 mldsa")
 
@@ -159,6 +168,29 @@ def protocol_version():
     return int(major.group(1)), int(minor.group(1))
 
 
+def board_model_values():
+    """BoardModel enum names (without BOARD_MODEL_) -> values, from the proto."""
+    text = (ROOT / "proto/ns_board.proto").read_text()
+    values = {name: int(value) for name, value in re.findall(r"\bBOARD_MODEL_(\w+) = (\d+);", text)}
+    if not values:
+        fail("BoardModel not found in proto/ns_board.proto")
+    missing = sorted({model for model, _, _ in BOARDS.values()} - values.keys())
+    if missing:
+        fail(f"BoardModel {', '.join(missing)} not found in proto/ns_board.proto")
+    return values
+
+
+def board_marker(data):
+    """The BoardModel value in an image's board marker, or None when the
+    image has no marker (or one with version 0, which is not valid)."""
+    marker = data[BOARD_MARKER_OFFSET:BOARD_MARKER_OFFSET + BOARD_MARKER_SIZE]
+    if len(marker) != BOARD_MARKER_SIZE or marker[0:4] != BOARD_MARKER_MAGIC:
+        return None
+    if int.from_bytes(marker[4:6], "little") < 1:
+        return None
+    return int.from_bytes(marker[6:8], "little")
+
+
 def released_time():
     """UTC now, or SOURCE_DATE_EPOCH for reproducible output."""
     epoch = os.environ.get("SOURCE_DATE_EPOCH")
@@ -201,6 +233,7 @@ def sign(args):
                 fail(f"the {name} signing key does not match the given {name} public key")
     version = project_version()
     major, minor = protocol_version()
+    model_values = board_model_values()
     if args.min_version:
         floor, current = parse_version(args.min_version), parse_version(version)
         if not floor or not current or floor > current:
@@ -226,6 +259,12 @@ def sign(args):
             fail(f"{source}: not an app image for {chip}")
         if found_version != version:
             fail(f"{source}: built as {found_version!r}, PROJECT_VER is {version!r}; rebuild first")
+        marker = board_marker(data)
+        if marker is None and not args.allow_unmarked:
+            fail(f"{source}: no board marker at offset {BOARD_MARKER_OFFSET} (firmware/main/board_desc.c); "
+                 "rebuild with this tree")
+        if marker is not None and marker != model_values[model]:
+            fail(f"{source}: board marker names BoardModel {marker}, not {model} ({model_values[model]})")
         name = f"network-survey-board-{board}-{version}.bin"
         signature = write_signed(out, name, data, ed25519, mldsa, IMAGE_CONTEXT)
         images.append({
@@ -284,9 +323,10 @@ def check_signed_file(folder, name, data, keys, context):
 
 def verify_dir(folder, keys):
     """Checks a release folder: both manifest signatures, and for each image
-    its size, SHA-256, header, the manifest's Ed25519 `signature` and both
-    signature files."""
+    its size, SHA-256, header, board marker (when it has one), the manifest's
+    Ed25519 `signature` and both signature files."""
     folder = Path(folder)
+    model_values = board_model_values()
     try:
         body = (folder / MANIFEST).read_bytes()
         check_signed_file(folder, MANIFEST, body, keys, MANIFEST_CONTEXT)
@@ -304,6 +344,9 @@ def verify_dir(folder, keys):
             found_chip, found_version = image_facts(data)
             if found_chip != chips.get(image["chip"]) or found_version != manifest["version"]:
                 fail(f"{name}: image header does not match {image['chip']} {manifest['version']}")
+            marker = board_marker(data)
+            if marker is not None and marker != model_values.get(image["board_model"]):
+                fail(f"{name}: board marker names BoardModel {marker}, not {image['board_model']}")
     except (OSError, ValueError, KeyError, TypeError) as error:
         fail(f"cannot read the release in {folder}: {error}")
     print(f"verified {MANIFEST} and {len(manifest['images'])} image(s), {ED25519} and {MLDSA87}")
@@ -319,6 +362,8 @@ def main(argv=None):
                         help="oldest version still safe to install (default 0.0.0)")
     parser.add_argument("--public-key", help="Ed25519 public key file; after signing, verify against it")
     parser.add_argument("--mldsa-public-key", help="ML-DSA-87 public key file of the same pair")
+    parser.add_argument("--allow-unmarked", action="store_true",
+                        help="sign images without a board marker (test fixtures only)")
     parser.add_argument("--verify", metavar="DIR",
                         help="only verify a release folder (needs --public-key and --mldsa-public-key)")
     args = parser.parse_args(argv)

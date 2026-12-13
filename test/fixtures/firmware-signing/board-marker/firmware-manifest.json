@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "NS Scout firmware",
+  "version": "0.1.0",
+  "min_version": "0.1.0",
+  "protocol_major": 1,
+  "protocol_minor": 1,
+  "released": "2026-12-07T00:00:00Z",
+  "images": [
+    {
+      "board": "lilygo-tdisplay-c5",
+      "board_model": "LILYGO_T_DISPLAY_C5",
+      "chip": "ESP32_C5",
+      "file": "network-survey-board-lilygo-tdisplay-c5-0.1.0.bin",
+      "url": "network-survey-board-lilygo-tdisplay-c5-0.1.0.bin",
+      "size": 1500,
+      "sha256": "2cad3ba448e439bc46a4e4a476ca38a77531e32eb5a223a31be21ec0d23e9a07",
+      "signature": "HFH+4wEqiY6TSqR79XS+AhVwhOzHeQR6L3xua6pRKOAoV6Lsl8ZH2SOF2uHWEmCH3jU4SlmJfkZp19FkQndnBg=="
+    }
+  ]
+}

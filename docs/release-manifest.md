@@ -45,6 +45,13 @@ signatures, and so does the iPhone app on iOS versions below 26, which lack
 ML-DSA-87. The Ed25519 files and the manifest's `signature` fields are
 unchanged, so those apps keep working.
 
+That exception depends only on the app build and the OS, never on what the
+release host serves. An app that can check ML-DSA-87 treats a missing,
+unreadable or invalid `.mldsa87.sig` as a failed check and refuses the
+release; it never falls back to Ed25519 only. Otherwise an attacker on the
+network path, or a hostile release host, could delete the file and downgrade
+the app to Ed25519.
+
 `test/fixtures/firmware-signing/` holds real `sign_release.py` output, signed
 with the dev pair, for testing verifiers.
 
@@ -91,6 +98,34 @@ with the dev pair, for testing verifiers.
 
 Unknown fields are ignored, so later releases can add some within format 1.
 
+## Board marker
+
+The three ESP32-C5 boards share chip ID `0x17`, so the image header alone
+cannot tell their images apart. Since the release after 0.1.0, every app
+image carries a board marker (`firmware/main/board_desc.c`): ESP-IDF's custom
+app descriptor, which the linker places right after `esp_app_desc_t`, at a
+fixed offset. Both image signatures cover it like every other byte, so a
+signed image names the board it was built for.
+
+| Offset | Size | Content |
+|---|---|---|
+| 288 | 4 | Magic `0x4442534E`, little-endian: the bytes `4E 53 42 44` (`NSBD`). |
+| 292 | 2 | Version, little-endian u16: 1. Version 0 is not a marker. |
+| 294 | 2 | `BoardModel` value, little-endian u16 (`proto/ns_board.proto`; `ESP32_C5_DEVKITC_1` is 2, `LILYGO_T_DISPLAY_C5` is 7). |
+| 296 | 24 | Reserved, zero. |
+
+Offset 288 is the image header (24 bytes), the first segment header (8) and
+`esp_app_desc_t` (256). An image has a marker when bytes 288 to 291 are `NSBD`
+and the version is 1 or higher. Later versions keep the first 8 bytes as they
+are and may only use the reserved ones. Custom builds carry
+`BOARD_MODEL_OTHER` (1). Images built before the marker existed, including
+every release up to and including 0.1.0, have none.
+
+`sign_release.py` refuses to sign an image whose marker is missing or names
+another board model than the one it is signed for, and `--verify` checks the
+marker of every image that has one. The CI build checks that every board's
+image has the magic at offset 288.
+
 ## What the app checks
 
 1. The manifest and image URLs use https, and the downloads stay within the
@@ -98,7 +133,16 @@ Unknown fields are ignored, so later releases can add some within format 1.
    an image).
 2. The manifest signatures, against the key pairs built into the app: the
    Ed25519 and the ML-DSA-87 signature must both verify under the same pair
-   (older apps, and iOS below 26, check the Ed25519 signature only).
+   (older apps, and iOS below 26, check the Ed25519 signature only). An app
+   that can check ML-DSA-87 (Android builds with ML-DSA-87 support, the
+   iPhone app on iOS 26 and later) refuses the release when
+   `firmware-manifest.json.mldsa87.sig` is missing (404), cannot be
+   downloaded (network error, timeout, a status other than 2xx, more than
+   256 KiB), is not one line of valid base64 of exactly 4627 bytes, or does
+   not verify with the manifest context under the same pair as the Ed25519
+   signature. This is a hard failure with no Ed25519-only fallback: whether
+   to require ML-DSA-87 depends only on the app and the OS, never on whether
+   the server supplied the file.
 3. That `version` is not below the highest `min_version` this phone has
    verified, and whether it has verified a higher `version` before (then it
    warns that the release host may be out of date and asks before installing).
@@ -110,7 +154,9 @@ Unknown fields are ignored, so later releases can add some within format 1.
    chip and the manifest's `version`. Apps do not fetch the image's
    `.mldsa87.sig` here: the ML-DSA-87 manifest signature covers each image's
    `sha256`, which binds the image. The `.bin.mldsa87.sig` files are for
-   "Install from file" and for `sign_release.py --verify`.
+   "Install from file" and for `sign_release.py --verify`. Optionally, as
+   defense in depth: when the image has a board marker, it must name the
+   manifest entry's `board_model`.
 6. That `version` is newer than the board's firmware. The same or an older
    version is installed only when the user explicitly asks for it.
 7. After the restart: `Hello` reports the expected version; the previous
@@ -125,10 +171,26 @@ The board checks the SHA-256 again before it switches partitions.
 `.mldsa87.sig` files. Valid signatures from a trusted pair mark the file as
 signed; an invalid one is refused. On iOS 26 and later both signatures are
 needed, from the same pair, and one valid signature alone is refused. Below
-iOS 26 the `.sig` alone decides and an `.mldsa87.sig` is ignored. An image
-does not name its board model (only the manifest does), so for any file the
-user must confirm the model, and an unsigned file, or one that is not newer
-than the board's firmware, needs a further explicit confirmation.
+iOS 26 the `.sig` alone decides and an `.mldsa87.sig` is ignored. After the
+signature checks the app reads the board marker:
+
+- Signed by a trusted pair, with a marker: the marker's model must equal the
+  connected board's `BoardInfo.board_model`, or the file is refused. The
+  model confirmation is then not needed. When the board reports
+  `BOARD_MODEL_OTHER` or `BOARD_MODEL_UNSPECIFIED`, the app shows the
+  marker's model and still asks the user to confirm.
+- No marker (all releases up to and including 0.1.0, and custom builds made
+  before the marker): the user must confirm the model, as before.
+- Unsigned, with a marker: the marker is shown as a hint only; it proves
+  nothing, and the unsigned warnings stay.
+
+App versions that do not read the marker treat every file as having none,
+which is safe. A signed 0.1.0 image has no marker, so it can still be
+installed on another ESP32-C5 board if the user confirms the wrong model; on
+a board that runs a newer release it is also older than the board's firmware
+and needs the further confirmation below. An unsigned file, or one that is
+not newer than the board's firmware, always needs a further explicit
+confirmation.
 
 ## Limitations
 
@@ -156,13 +218,17 @@ scripts/sign-release.sh --public-key path/to/ed25519.pub --mldsa-public-key path
 Both keys are always required. `NS_SIGNING_KEY` holds the Ed25519 key (PEM
 text, or base64 of the raw 32-byte seed) and `NS_MLDSA_SIGNING_KEY` the
 ML-DSA-87 key (base64 of the 32-byte seed, nothing else); the `_FILE` forms
-name a file holding the same. CI passes both from repository secrets, and
-must pass `--public-key` and `--mldsa-public-key` with the release pair (the
-script refuses to run without them when `CI` is set), so a wrong secret is
-caught before anything is uploaded. `--base-url` writes absolute image URLs;
+name a file holding the same. CI passes both from secrets of the protected
+`release` environment (`docs/releasing.md`), and must pass `--public-key`
+and `--mldsa-public-key` with the release pair (the script refuses to run
+without them when `CI` is set), so a wrong secret is caught before anything
+is uploaded. `--base-url` writes absolute image URLs;
 without it the URLs are relative to the manifest. `--verify DIR` checks an
 existing release folder against both public keys. The output folder is
-emptied of earlier images, signatures and manifests first.
+emptied of earlier images, signatures and manifests first. The script refuses
+an image without a board marker; `--allow-unmarked` lifts that for synthetic
+test images (the fixture) and is never used for a release. An image whose
+marker names the wrong board is refused either way.
 
 The script needs `cryptography` 51.0 or later. `scripts/sign-release.sh`
 uses `NS_SIGN_PYTHON` when set, otherwise the first of the ESP-IDF Python and

@@ -132,7 +132,10 @@ Scout checks the image's SHA-256 before it switches, and rolls back to the old
 image if the new one does not start up and confirm itself.
 
 Official releases are signed with a pair of keys, Ed25519 and ML-DSA-87
-(post-quantum, FIPS 204), held only as CI secrets. The app verifies the signed
+(post-quantum, FIPS 204). The private keys are held only as secrets of a
+protected `release` environment that needs an approval for each run, and
+only `v*` tags on `main` can use them
+([`docs/releasing.md`](docs/releasing.md)). The app verifies the signed
 release manifest and each image against the key pairs built into it before it
 sends anything to the Scout. Apps that check ML-DSA-87 need both signatures
 from the same pair; apps from before ML-DSA-87 signing, and the iPhone app

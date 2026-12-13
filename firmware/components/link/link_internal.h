@@ -1,13 +1,16 @@
 // Shared between the files of the link component. Not part of its API.
-//   link.c          the link task (sending, per-connection state)
+//   link.c          the link task (Status, the data path, soft-off)
+//   link_peer.c     per-connection state, GATT events, Control requests
 //   link_gatt.c     GATT callbacks, event queue, Control request slots
 //   link_send.c     the Records and Raw send path (frames from the rings)
 //   link_conn.c     the connection interval policy for the data connection
-//   link_clock.c    the board clock
+//   link_clock.c    the board clock (link_time.c: its source rules, pure)
 //   link_sink.c     the record ring and its stream, the record sink
 //   link_sink_raw.c the raw ring and sink
+//   link_sent.c     records delivered, for the screen
 //   link_stream.c   rseq, acked delivery, live first (pure, host tested)
 //   link_orphan.c   the orphan policy (pure, host tested)
+//   link_ctl.c      event queue and Control write rules (pure, host tested)
 //   link_alloc.c    memory for the rings (PSRAM ladder)
 //   link_control.c  Control commands and survey state
 //   link_session.c  Hello, the orphan stop and the power-off hold
@@ -20,7 +23,10 @@
 #include "freertos/FreeRTOS.h"
 #include "gatt_server.h"
 #include "link.h"
+#include "sdkconfig.h"
+#include "link_ctl.h"
 #include "link_frame.h"
+#include "link_time.h"
 #include "ns_board.pb.h"
 
 // --- link_control.c ---
@@ -54,6 +60,11 @@ void link_session_hello(uint16_t conn, const ns_board_v1_Hello *hello, bool *hel
 // Called once a second: the orphan policy (protocol.md section 5).
 void link_session_tick(bool bonded_phone_connected);
 
+// The orphan hard limit in seconds (HelloResult.orphan_max_s): the build
+// option, cut to what the record ring holds (link_orphan_max_s). After
+// link_sink_init.
+uint32_t link_session_orphan_max_s(void);
+
 // Configure.raw_frames is on.
 bool link_control_raw_enabled(void);
 
@@ -70,7 +81,22 @@ esp_err_t link_sink_init(void);
 void link_sink_lock(void);
 void link_sink_unlock(void);
 
-void link_clock_set_unix(uint64_t unix_ms);  // link_clock.c
+// The shared decoded message and encode buffer (LINK_FRAME_MAX bytes) of
+// the record and raw sinks: valid only while holding the sink lock, and only
+// until the holder lets it go.
+typedef union {
+    ns_board_v1_Record rec;
+    ns_board_v1_RawFrame raw;
+} link_sink_scratch_t;
+link_sink_scratch_t *link_sink_scratch(void);
+uint8_t *link_sink_encode_buf(void);
+
+// link_clock.c (link_time.h). SetTime always sets the clock; a GPS fix only
+// while nothing has (unix_ms is the fix's UTC time, mono_ms its
+// board_time_ms before conversion).
+void link_clock_set_unix(uint64_t unix_ms);
+void link_clock_set_gps(uint64_t unix_ms, uint64_t mono_ms);
+link_clock_source_t link_clock_source(void);
 
 // Sizes for what is queued from now on: records are trimmed to fit a Records
 // frame of records_payload bytes, raw frames to the MTU (link_raw_snaplen).
@@ -118,7 +144,12 @@ uint32_t link_sink_stored_records(void);
 void link_sink_set_no_evict(bool on);
 bool link_sink_take_storage_full(void);
 
-// Age of the oldest stored record from its board_time_ms, -1 if none.
+// A survey started (Start): the location window measures from here.
+void link_sink_survey_started(void);
+
+// Age of the oldest stored record of the current survey from its
+// board_time_ms, -1 if none (records held from an earlier survey do not
+// count: link_stream_survey_oldest).
 int64_t link_sink_oldest_age_ms(void);
 
 // Ring fill and drop counters, stream numbers and backlog for BoardStatus.
@@ -151,15 +182,47 @@ void link_sink_raw_lost(uint32_t n);
 // dropped_raw_frames; the caller holds the sink lock.
 uint32_t link_sink_raw_dropped(void);
 
+// --- link_peer.c (link task) ---
+
+#define LINK_MAX_PEERS CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+
+typedef struct {
+    bool in_use;
+    bool hello_ok;
+    bool indicating;  // a Control indication awaits confirmation
+    int64_t indicated_ms;
+    uint16_t conn;
+    bool subscribed[GATT_CHR_COUNT];
+    link_seq_t seq[GATT_CHR_COUNT];
+    uint16_t ctl_len;  // framed response waiting to be indicated
+    uint8_t ctl_frame[LINK_FRAME_MAX];
+} link_peer_t;
+
+extern link_peer_t link_peers[LINK_MAX_PEERS];
+
+// The connection that receives Records or Raw, NULL for none.
+link_peer_t *link_peer_data(gatt_chr_t chr);
+
+struct link_event;
+// An event from the GATT callbacks.
+void link_peer_event(const struct link_event *ev);
+
+// Once a second: ends connections the GATT server no longer has.
+void link_peer_check(void);
+
+// Takes and answers Control requests, sends their responses.
+void link_peer_service_control(void);
+
 // --- link_alloc.c ---
 
 // The record ring: the largest size of the PSRAM ladder that fits
-// (CONFIG_NS_LINK_RING_PSRAM_KB down to 1 MiB, keeping
-// CONFIG_NS_LINK_PSRAM_RESERVE_KB free), else 24 KiB of internal RAM. Logs
-// free and largest PSRAM before and after. NULL if even that fails.
+// (CONFIG_NS_LINK_RING_PSRAM_KB down to 128 KiB, keeping
+// CONFIG_NS_LINK_PSRAM_RESERVE_KB free), else 24, 16 or 8 KiB of internal
+// RAM. Logs free and largest PSRAM before and after. NULL if even that fails.
 uint8_t *link_alloc_record_ring(size_t *size, bool *in_psram);
 
-// The raw ring: 128 KiB of PSRAM, else 6 KiB of internal RAM.
+// The raw ring: 128 KiB of PSRAM, else 6 or 3 KiB of internal RAM. NULL if
+// none (raw frames are then off).
 uint8_t *link_alloc_raw_ring(size_t *size);
 
 // --- link_send.c (link task) ---
@@ -199,7 +262,7 @@ void link_conn_init(void);  // after link_sink_init
 // subscribes again keeps its refusal counts.
 void link_conn_service(bool have_peer, uint16_t conn);
 
-// A parameter update of conn finished (LINK_EV_CONN_UPDATE).
+// A parameter update of conn finished (link_gatt_take_conn_update).
 void link_conn_on_update(uint16_t conn, int status);
 
 // conn went away (LINK_EV_DISCONNECTED): its policy state ends.
@@ -212,17 +275,8 @@ uint32_t link_conn_interval_us(uint16_t conn);
 
 #define LINK_CTL_MAX 512  // largest ControlRequest write
 
-typedef enum {
-    LINK_EV_CONNECTED,
-    LINK_EV_DISCONNECTED,
-    LINK_EV_SUBSCRIBED,
-    LINK_EV_INDICATE_DONE,
-    LINK_EV_OTA_ACK,
-    LINK_EV_WAKE,
-    LINK_EV_CONN_UPDATE,  // status: 0 or the error of a refused request
-} link_event_type_t;
-
-typedef struct {
+// Event types: link_ctl.h.
+typedef struct link_event {
     uint8_t type;
     uint8_t chr;
     bool enabled;
@@ -237,6 +291,11 @@ esp_err_t link_gatt_init(void);
 // Next event from the GATT callbacks, waiting up to wait ticks.
 bool link_gatt_next_event(link_event_t *ev, TickType_t wait);
 
-// Oldest Control request written by conn: copies it to out (LINK_CTL_MAX
-// bytes) and frees its slot. False when there is none.
-bool link_gatt_take_request(uint16_t conn, uint8_t *out, size_t *len);
+// Oldest Control request written by conn (no_resp_only: oldest of those
+// that get no response, link_ctl_no_response): copies it to out
+// (LINK_CTL_MAX bytes) and frees its slot. False when there is none.
+bool link_gatt_take_request(uint16_t conn, bool no_resp_only, uint8_t *out, size_t *len);
+
+// A connection parameter update finished on conn (status 0, or the error of
+// a refused request): the latest one per connection not yet taken.
+bool link_gatt_take_conn_update(uint16_t *conn, int *status);

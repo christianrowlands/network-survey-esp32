@@ -7,7 +7,8 @@ menu "NS Scout link"
         help
             The record ring holds records while no phone takes them. At boot
             the board tries this size in PSRAM, then each whole MiB below it
-            down to 1 MiB, and only then a 24 KiB ring in internal RAM. 4 MiB
+            down to 1 MiB, then 512, 256 and 128 KiB, and only then a 24 KiB
+            ring in internal RAM (16 or 8 KiB if even that fails). 4 MiB
             holds about 9 minutes of dense driving with BLE on (7.5 KB/s), and
             hours of sparse capture. With acked delivery records stay until
             the phone acknowledges them.
@@ -30,7 +31,10 @@ menu "NS Scout link"
         default 240
         help
             The hard limit of the orphan policy (docs/protocol.md section 5),
-            reported to the phone as HelloResult.orphan_max_s. When the last
+            reported to the phone as HelloResult.orphan_max_s. The board cuts
+            it to the time its record ring holds at 128 bytes a second (but
+            never below 5 minutes), so every ring of 2 MiB or more keeps this
+            value and a 24 KiB internal ring reports 300 s. When the last
             phone uses acked delivery and gave a location window, a board that
             loses its phone keeps surveying until the oldest unacknowledged
             record reaches that window (skipped on boards with GPS), its

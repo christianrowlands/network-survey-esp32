@@ -79,11 +79,19 @@ void pwr_auto_off_reset(pwr_auto_off_state_t *a, uint64_t now_ms)
     restart_idle(a, now_ms);
 }
 
-// Held records keep the board on for hold_ms from when the hold began.
-static bool hold_active(pwr_auto_off_state_t *a, bool holding, uint64_t now_ms, uint32_t hold_ms)
+// Held records keep the board on for hold_ms from when the hold began: the
+// first held tick after the last survey. Each survey (and so each stop) gets
+// one window. Holding that drops for a while and comes back without a survey
+// in between (an update attempt, a phone that changes) does not start a new
+// one, so the window stays bounded however often it flaps.
+static bool hold_active(pwr_auto_off_state_t *a, const pwr_activity_t *act, uint64_t now_ms, uint32_t hold_ms)
 {
-    if (!holding) {
+    if (act->surveying) {
+        // A new stop is coming, and with it a fresh window.
         a->holding = false;
+        return false;
+    }
+    if (!act->holding_records) {
         return false;
     }
     if (!a->holding) {
@@ -98,7 +106,7 @@ pwr_auto_off_t pwr_auto_off_tick(pwr_auto_off_state_t *a, const pwr_activity_t *
 {
     uint32_t left = 0;
     pwr_auto_off_t out = PWR_AUTO_OFF_NONE;
-    bool hold = hold_active(a, act->holding_records, now_ms, hold_ms);
+    bool hold = hold_active(a, act, now_ms, hold_ms);
     bool busy =
         act->on_external_power || act->connected || act->surveying || act->pairing_window || act->ota || hold;
     if (busy || timeout_ms == 0) {

@@ -188,13 +188,14 @@ None is measured yet; the list at the end says what to measure.
 | Backlight at step 12 (the lit screen) | 45 to 60 mA |
 | Backlight at step 2 (dimmed on USB) | 7.5 to 10 mA, free on USB |
 | Panel awake versus asleep | 2 to 8 mA |
-| Heartbeat, single flash every 10 s | 0.33 to 0.5 mA average |
-| Heartbeat, single flash every 5 s | 0.65 to 1.0 mA average |
-| Heartbeat, double flash every 5 s | 1.3 to 2.2 mA average |
+| Optional heartbeat, single flash every 10 s | 0.33 to 0.5 mA average |
+| Optional heartbeat, single flash every 5 s | 0.65 to 1.0 mA average |
+| Optional heartbeat, double flash every 5 s | 1.3 to 2.2 mA average |
 
-So a lit screen roughly doubles the idle draw, while the heartbeat adds 0.5
-to 2 % to it. On battery the screen goes dark after 20 s and flashes the
-heartbeat; on USB it stays on, dimmed (`firmware/README.md`, "Screen").
+So a lit screen roughly doubles the idle draw. On battery the screen goes
+dark after 20 s and, by default, stays fully dark until a button press; the
+optional heartbeat (`CONFIG_NS_DISPLAY_HEARTBEAT=y`) adds 0.5 to 2 % to the
+draw. On USB it stays on, dimmed (`firmware/README.md`, "Screen").
 
 The firmware's battery time left divides the remaining charge (gauge percent
 of `CONFIG_NS_BOARD_BATTERY_MAH`, 1100 mAh) by the 5 minute average gauge

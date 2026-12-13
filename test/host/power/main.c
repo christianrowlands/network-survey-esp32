@@ -176,7 +176,21 @@ static void test_auto_off_hold(void)
     CHECK_EQ(left, timeout - 1);
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 50 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NOW);
 
-    // A later hold (a new stop) gets its own 2 h.
+    // Records held again with no survey in between: back on the window that
+    // began at 0, not a new one. It ends at 2 h, then the 30 min.
+    act.holding_records = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 51 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, 0);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 120 * MIN_MS - 1, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 120 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout - 1);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 150 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NOW);
+
+    // A later hold (a new survey, then a stop) gets its own 2 h.
+    act = idle();
+    act.surveying = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 290 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    act = idle();
     act.holding_records = true;
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 300 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 419 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
@@ -187,6 +201,65 @@ static void test_auto_off_hold(void)
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 0, timeout, 0, &left), PWR_AUTO_OFF_NONE);
     CHECK_EQ(left, timeout);
     CHECK_EQ(pwr_auto_off_tick(&st, &act, timeout, timeout, 0, &left), PWR_AUTO_OFF_NOW);
+}
+
+// Holding that drops and comes back without a survey (an update attempt
+// goes to OTA and back to idle with no new stop) keeps the window it had.
+static void test_auto_off_hold_flap(void)
+{
+    const uint32_t timeout = 30 * MIN_MS;
+    const uint32_t hold = 120 * MIN_MS;
+    pwr_auto_off_state_t st;
+    pwr_activity_t act = idle();
+    uint32_t left = 1;
+    pwr_auto_off_init(&st, 0);
+
+    act.surveying = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 10 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    act = idle();
+    act.holding_records = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 10 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    // An update attempt at 60 min: not held while it runs.
+    act.holding_records = false;
+    act.ota = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 60 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    act = idle();
+    act.holding_records = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 61 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 130 * MIN_MS - 1, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, 0);
+    // Still over at 2 h from the stop, not 2 h from the update.
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 130 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout - 1);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 160 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NOW);
+
+    // Bounded: holding toggles every minute with no survey; the board still
+    // turns off 2 h 30 min after the stop.
+    pwr_auto_off_init(&st, 0);
+    act = idle();
+    act.surveying = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 10 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    act = idle();
+    pwr_auto_off_t out = PWR_AUTO_OFF_NONE;
+    uint32_t t = 10;
+    for (; t <= 400 && out != PWR_AUTO_OFF_NOW; t++) {
+        act.holding_records = (t % 2) == 0;
+        out = pwr_auto_off_tick(&st, &act, (uint64_t)t * MIN_MS, timeout, hold, &left);
+    }
+    CHECK_EQ(out, PWR_AUTO_OFF_NOW);
+    CHECK(t - 1 <= 160);
+
+    // A survey after the window ran out: the new stop gets a fresh one.
+    act = idle();
+    act.surveying = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 200 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    act = idle();
+    act.holding_records = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 201 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 320 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, 0);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 321 * MIN_MS, timeout, hold, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout - MIN_MS);
 }
 
 static void test_critical(void)
@@ -425,6 +498,7 @@ int main(void)
     test_source();
     test_auto_off();
     test_auto_off_hold();
+    test_auto_off_hold_flap();
     test_critical();
     test_critical_update();
     test_drain();

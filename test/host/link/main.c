@@ -1,5 +1,6 @@
 // Host tests for the link layer: notification framing (MTU boundaries,
-// RecordBatch building, sequence wrap) and the drop-oldest ring buffer.
+// RecordBatch building, sequence wrap), the drop-oldest ring buffer and the
+// Control write and event queue rules (ctl.c).
 //
 // The framing fixtures in test/fixtures/framing/ are produced here and are
 // meant to be decoded by the iOS BoardFraming rules (see the README there).
@@ -21,6 +22,8 @@
 
 static int failures;
 static const char *fixtures_root;
+
+int test_ctl(void);  // ctl.c
 static int write_mode;
 
 #define CHECK(cond)                                                                                \
@@ -605,6 +608,7 @@ int main(int argc, char **argv)
     test_ring_overflow();
     test_ring_model();
     make_fixtures();
+    failures += test_ctl();
 
     if (failures) {
         printf("FAILED: %d check(s)\n", failures);

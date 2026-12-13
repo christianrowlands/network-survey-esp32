@@ -48,6 +48,8 @@ menu "NS Scout power"
                 the board keeps the records the phone has not
                 acknowledged. While it holds them it stays on and advertising, with no capture, so the
                 phone can collect them, for up to this long from the stop.
+                Each survey gets one window: an update attempt or a phone
+                change during it does not restart it.
                 Then, or once nothing is held, the automatic off above
                 applies. Only for phones that use acked delivery. The
                 critical battery cut-off does not wait.
