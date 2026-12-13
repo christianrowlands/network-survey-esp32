@@ -489,6 +489,39 @@ static void test_retrim(void)
     }
 }
 
+// A protocol 1.0 connection never takes records out of the ring while
+// another connection holds an acked session (they are not acked yet); after
+// that session ends it drains as in 1.0.
+static void test_v10_beside_acked(void)
+{
+    setup(64 * 1024);
+    for (uint32_t i = 1; i <= 30; i++) {
+        store(i, true, 0);
+    }
+    link_resume_t res;
+    link_stream_begin(&s_st, CONN, true, 0, 0, 0, &res);
+    while (!link_stream_seek(&s_st, 64)) {
+    }
+    link_stream_begin(&s_st, OTHER, false, 0, 0, 0, &res);  // keeps the acked session
+    CHECK(link_stream_acked(&s_st, CONN) && !link_stream_acked(&s_st, OTHER));
+    test_batch_t b;
+    CHECK_EQ(build(OTHER, 514, 1000, &b), 0);
+    CHECK(s_ring.entries == 30 && s_ring.tail_rseq == 1 && !s_st.pend);
+    // The acked phone still gets them, and they stay stored until acked.
+    CHECK(build(CONN, 514, 1000, &b) > 0 && b.count > 0);
+    CHECK_EQ(s_ring.entries, 30);
+    link_stream_sent(&s_st);
+
+    // The acked phone leaves: the 1.0 connection is served, and records
+    // leave the ring once built, as in protocol 1.0.
+    link_stream_end(&s_st, CONN);
+    link_stream_begin(&s_st, OTHER, false, 0, 0, 0, &res);
+    while (!link_stream_seek(&s_st, 64)) {
+    }
+    CHECK(build(OTHER, 514, 1000, &b) > 0 && b.count > 0);
+    CHECK_EQ(s_ring.tail_rseq, 1 + (uint32_t)b.count);
+}
+
 void test_stream(void)
 {
     test_worked_example();
@@ -500,4 +533,5 @@ void test_stream(void)
     test_no_evict();
     test_rseq_restart();
     test_retrim();
+    test_v10_beside_acked();
 }

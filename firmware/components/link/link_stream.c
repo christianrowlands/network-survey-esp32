@@ -236,6 +236,8 @@ size_t link_stream_build(link_stream_t *s, uint16_t conn, uint8_t *buf, size_t p
         if (c == NULL) {
             return 0;
         }
+    } else if (s->session && s->acked) {
+        return 0;  // another connection's acked session holds these records
     } else {
         link_ring_cursor_tail(r, &tail);
     }
