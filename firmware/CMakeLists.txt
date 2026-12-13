@@ -4,7 +4,7 @@
 # or build every board with scripts/build-all-targets.sh.
 cmake_minimum_required(VERSION 3.22)
 
-set(PROJECT_VER "0.2.0-rc.2")
+set(PROJECT_VER "0.2.0")
 
 # Build only what main needs (it lists every project component).
 set(COMPONENTS main)
