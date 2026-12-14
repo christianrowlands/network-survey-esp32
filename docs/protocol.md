@@ -613,6 +613,7 @@ changes.
 | 24 | `conn_interval_us` | uint32 | 1.1: connection interval of the connection that receives this Status, in microseconds (the 1.25 ms units times 1250, for example 15000, 30000 or 11250). 0 if unknown. |
 | 25 | `stop_reason` | StopReason | 1.1: why the last survey ended (section 5). `NONE` while surveying or if no survey has ended since boot. Other values: `STOP` (the phone sent Stop), `OTA` (an update began), `ORPHAN_TIMEOUT`, `LOCATION_WINDOW`, `STORAGE_FULL`, `ORPHAN_LIMIT`. |
 | 26 | `dropped_unnumbered_records` | uint32 | 1.1: records dropped before they got an `rseq`, since boot: they could not be encoded or trimmed to fit, or they would have overwritten unacknowledged records while the board surveyed with no phone (section 5). A subset of `dropped_records`. |
+| 27 | `battery_percent` | optional uint32 | Charge from the board's fuel gauge, 0 to 100, on boards that have one (the LILYGO T-Display C5). Apps show it in preference to a charge worked out from `battery_mv`, which reads high under load and while charging. Older firmware leaves it out, and apps then fall back to the voltage. |
 
 A 1.1 board fills fields 20 to 26 on every connection, with or without acked
 delivery. With acked delivery, `ring_fill_percent` counts records sent but not

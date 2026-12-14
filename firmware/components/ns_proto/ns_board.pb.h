@@ -369,6 +369,11 @@ typedef struct _ns_board_v1_BoardStatus {
  during an orphan stop. A subset of dropped_records. With acked delivery the
  phone adds its growth to the losses it counts from rseq gaps. */
     uint32_t dropped_unnumbered_records;
+    /* Charge from the board's fuel gauge, 0 to 100, when it has one. More
+ accurate than a charge worked out from battery_mv, which reads high under
+ load and while charging: apps show this when it is present. */
+    bool has_battery_percent;
+    uint32_t battery_percent;
 } ns_board_v1_BoardStatus;
 
 typedef PB_BYTES_ARRAY_T(32) ns_board_v1_ApObservation_ssid_t;
@@ -683,7 +688,7 @@ extern "C" {
 #define ns_board_v1_Ping_init_default            {0}
 #define ns_board_v1_AckRecords_init_default      {0, 0}
 #define ns_board_v1_PingResult_init_default      {0, 0, 0}
-#define ns_board_v1_BoardStatus_init_default     {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0}
+#define ns_board_v1_BoardStatus_init_default     {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0, false, 0}
 #define ns_board_v1_RecordBatch_init_default     {0, 0, {ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default, ns_board_v1_Record_init_default}, 0, 0}
 #define ns_board_v1_Record_init_default          {0, {ns_board_v1_ApObservation_init_default}}
 #define ns_board_v1_ApObservation_init_default   {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, 0, false, 0, 0, 0, false, 0, 0, _ns_board_v1_SecurityType_MIN, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, _ns_board_v1_ChannelWidth_MIN, 0, 0, {0, {0}}, {0, {0}}, false, 0, false, 0, 0}
@@ -712,7 +717,7 @@ extern "C" {
 #define ns_board_v1_Ping_init_zero               {0}
 #define ns_board_v1_AckRecords_init_zero         {0, 0}
 #define ns_board_v1_PingResult_init_zero         {0, 0, 0}
-#define ns_board_v1_BoardStatus_init_zero        {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0}
+#define ns_board_v1_BoardStatus_init_zero        {0, 0, _ns_board_v1_BoardState_MIN, _ns_board_v1_Role_MIN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_GpsState_MIN, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, _ns_board_v1_StopReason_MIN, 0, false, 0}
 #define ns_board_v1_RecordBatch_init_zero        {0, 0, {ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero, ns_board_v1_Record_init_zero}, 0, 0}
 #define ns_board_v1_Record_init_zero             {0, {ns_board_v1_ApObservation_init_zero}}
 #define ns_board_v1_ApObservation_init_zero      {0, 0, 0, _ns_board_v1_Band_MIN, {0}, {0, {0}}, 0, 0, 0, false, 0, 0, 0, false, 0, 0, _ns_board_v1_SecurityType_MIN, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, {0, 0, 0, 0, 0, 0, 0, 0}, 0, _ns_board_v1_ChannelWidth_MIN, 0, 0, {0, {0}}, {0, {0}}, false, 0, false, 0, 0}
@@ -826,6 +831,7 @@ extern "C" {
 #define ns_board_v1_BoardStatus_conn_interval_us_tag 24
 #define ns_board_v1_BoardStatus_stop_reason_tag  25
 #define ns_board_v1_BoardStatus_dropped_unnumbered_records_tag 26
+#define ns_board_v1_BoardStatus_battery_percent_tag 27
 #define ns_board_v1_ApObservation_board_time_ms_tag 1
 #define ns_board_v1_ApObservation_channel_tag    2
 #define ns_board_v1_ApObservation_frequency_mhz_tag 3
@@ -1128,7 +1134,8 @@ X(a, STATIC,   SINGULAR, UINT32,   next_rseq,        22) \
 X(a, STATIC,   SINGULAR, UINT32,   backlog_bytes,    23) \
 X(a, STATIC,   SINGULAR, UINT32,   conn_interval_us,  24) \
 X(a, STATIC,   SINGULAR, UENUM,    stop_reason,      25) \
-X(a, STATIC,   SINGULAR, UINT32,   dropped_unnumbered_records,  26)
+X(a, STATIC,   SINGULAR, UINT32,   dropped_unnumbered_records,  26) \
+X(a, STATIC,   OPTIONAL, UINT32,   battery_percent,  27)
 #define ns_board_v1_BoardStatus_CALLBACK NULL
 #define ns_board_v1_BoardStatus_DEFAULT NULL
 
@@ -1341,7 +1348,7 @@ extern const pb_msgdesc_t ns_board_v1_OtaAck_msg;
 #define ns_board_v1_ApObservation_size           319
 #define ns_board_v1_BleObservation_size          127
 #define ns_board_v1_BoardInfo_size               115
-#define ns_board_v1_BoardStatus_size             152
+#define ns_board_v1_BoardStatus_size             159
 #define ns_board_v1_ClientObservation_size       73
 #define ns_board_v1_ConfigureResult_size         392
 #define ns_board_v1_Configure_size               426
