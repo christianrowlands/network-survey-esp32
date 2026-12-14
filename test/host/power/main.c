@@ -99,15 +99,14 @@ static void test_auto_off(void)
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 59 * MIN_MS + 5000, timeout, 0, &left), PWR_AUTO_OFF_NOW);
 
     // Each kind of activity keeps it on and restarts the idle time.
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < 4; k++) {
         pwr_auto_off_init(&st, 0);
         act = idle();
         CHECK_EQ(pwr_auto_off_tick(&st, &act, 29 * MIN_MS + 30000, timeout, 0, &left), PWR_AUTO_OFF_WARN);
         act.on_external_power = k == 0;
-        act.connected = k == 1;  // a connected phone that is idle never triggers it
-        act.surveying = k == 2;
-        act.pairing_window = k == 3;
-        act.ota = k == 4;
+        act.surveying = k == 1;
+        act.pairing_window = k == 2;
+        act.ota = k == 3;
         CHECK_EQ(pwr_auto_off_tick(&st, &act, 29 * MIN_MS + 31000, timeout, 0, &left), PWR_AUTO_OFF_NONE);
         CHECK_EQ(left, 0);
         CHECK_EQ(pwr_auto_off_tick(&st, &act, 90 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
@@ -131,6 +130,68 @@ static void test_auto_off(void)
     pwr_auto_off_init(&st, 0);
     CHECK_EQ(pwr_auto_off_tick(&st, &act, 0, 30000, 0, &left), PWR_AUTO_OFF_WARN);
     CHECK_EQ(left, 30000);
+}
+
+// A connected phone keeps the board on only through its commands: an app
+// left in the background holds the link but sends nothing.
+static void test_auto_off_parked_link(void)
+{
+    const uint32_t timeout = 30 * MIN_MS;
+    pwr_auto_off_state_t st;
+    pwr_activity_t act = idle();
+    uint32_t left = 1;
+    pwr_auto_off_init(&st, 0);
+
+    // A phone connects at 5 min (its Hello) and then sends nothing.
+    act.connected = true;
+    act.phone_used_ms = 5 * MIN_MS;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 5 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 34 * MIN_MS + 30000, timeout, 0, &left), PWR_AUTO_OFF_WARN);
+    CHECK_EQ(left, 30000);
+    // A command during the warning (the app's "still here") cancels it.
+    act.phone_used_ms = 34 * MIN_MS + 40000;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 34 * MIN_MS + 41000, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout - 1000);
+    // Silent again: off 30 min after that command, still connected.
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 64 * MIN_MS + 40000, timeout, 0, &left), PWR_AUTO_OFF_NOW);
+
+    // A command older than the idle start (sent during a survey) does not
+    // shorten the time; the survey's end starts the count.
+    pwr_auto_off_init(&st, 0);
+    act = idle();
+    act.connected = true;
+    act.surveying = true;
+    act.phone_used_ms = 10 * MIN_MS;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 60 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    act.surveying = false;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 60 * MIN_MS + 1, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout - 1);
+
+    // A phone that disconnects gets the full time to come back, even when its
+    // last command was long before.
+    pwr_auto_off_init(&st, 0);
+    act = idle();
+    act.connected = true;
+    act.phone_used_ms = 1;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 20 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, 10 * MIN_MS + 1);
+    act.connected = false;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 25 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, timeout);
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 55 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NOW);
+
+    // A connection with no command at all does not keep it on.
+    pwr_auto_off_init(&st, 0);
+    act = idle();
+    act.connected = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 30 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NOW);
+
+    // On USB a silent phone changes nothing.
+    pwr_auto_off_init(&st, 0);
+    act.on_external_power = true;
+    CHECK_EQ(pwr_auto_off_tick(&st, &act, 600 * MIN_MS, timeout, 0, &left), PWR_AUTO_OFF_NONE);
+    CHECK_EQ(left, 0);
 }
 
 // Records held for a phone after a stop with no phone (link_records_held):
@@ -424,6 +485,7 @@ int main(void)
 {
     test_source();
     test_auto_off();
+    test_auto_off_parked_link();
     test_auto_off_hold();
     test_critical();
     test_critical_update();

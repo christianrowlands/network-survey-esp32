@@ -24,7 +24,7 @@ void dm_build_starting(dmb_t *b)
         if (in->last_off_reason == DM_OFF_NO_PHONE) {
             char span[12];
             dm_fmt_minutes(span, sizeof(span), in->auto_off_min);
-            dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 190, "no phone for %s", span);
+            dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 190, "not used for %s", span);
         } else {
             dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 190, "battery empty");
         }

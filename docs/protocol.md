@@ -589,7 +589,7 @@ changes.
 |---|---|---|---|
 | 1 | `board_time_ms` | uint64 | Board time (section 8, "Time"). |
 | 2 | `time_synced` | bool | Time base of `board_time_ms`. |
-| 3 | `state` | BoardState | `IDLE`, `SURVEYING`, `OTA`, `ERROR` or `OFF`. `OFF` is sent once, just before the board turns itself off (soft-off: the power button, no phone for a while, or an empty battery); the disconnect that follows is expected, so the app shows "Scout turned off" rather than starting orphan handling. An app stops reconnecting on `OFF`: the board has already stopped the survey and its advertising, and starts again only when it is turned on. Older apps see an unknown value and then a disconnect, so they treat it as a lost link and keep trying to reconnect, which finds nothing and uses the phone's battery until the user stops it. |
+| 3 | `state` | BoardState | `IDLE`, `SURVEYING`, `OTA`, `ERROR` or `OFF`. `OFF` is sent once, just before the board turns itself off (soft-off: the power button, not used for a while, or an empty battery); the disconnect that follows is expected, so the app shows "Scout turned off" rather than starting orphan handling. An app stops reconnecting on `OFF`: the board has already stopped the survey and its advertising, and starts again only when it is turned on. Older apps see an unknown value and then a disconnect, so they treat it as a lost link and keep trying to reconnect, which finds nothing and uses the phone's battery until the user stops it. |
 | 4 | `role` | Role | Role in effect. |
 | 5 | `current_channel` | uint32 | Wi-Fi channel being received on, 0 when none (idle, or in `ROLE_BLE_SNIFFER`). |
 | 6 | `records_per_sec` | uint32 | Records produced over the last second. |

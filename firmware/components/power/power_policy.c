@@ -70,6 +70,7 @@ static void restart_idle(pwr_auto_off_state_t *a, uint64_t now_ms)
 void pwr_auto_off_init(pwr_auto_off_state_t *a, uint64_t now_ms)
 {
     restart_idle(a, now_ms);
+    a->connected = false;
     a->holding = false;
     a->hold_since_ms = 0;
 }
@@ -99,14 +100,19 @@ pwr_auto_off_t pwr_auto_off_tick(pwr_auto_off_state_t *a, const pwr_activity_t *
     uint32_t left = 0;
     pwr_auto_off_t out = PWR_AUTO_OFF_NONE;
     bool hold = hold_active(a, act->holding_records, now_ms, hold_ms);
-    bool busy =
-        act->on_external_power || act->connected || act->surveying || act->pairing_window || act->ota || hold;
+    bool busy = act->on_external_power || act->surveying || act->pairing_window || act->ota || hold;
+    bool left_now = a->connected && !act->connected;
+    a->connected = act->connected;
     if (busy || timeout_ms == 0) {
         // The idle time counts from the moment nothing keeps the board on.
         restart_idle(a, now_ms);
     } else {
-        if (!a->started) {
+        if (!a->started || left_now) {
+            // A phone that just disconnected gets the full timeout to come back.
             restart_idle(a, now_ms);
+        }
+        if (act->phone_used_ms > a->idle_since_ms && act->phone_used_ms <= now_ms) {
+            a->idle_since_ms = act->phone_used_ms;
         }
         uint64_t idle = now_ms > a->idle_since_ms ? now_ms - a->idle_since_ms : 0;
         if (idle >= timeout_ms) {

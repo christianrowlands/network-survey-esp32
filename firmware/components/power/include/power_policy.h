@@ -86,15 +86,22 @@ bool pwr_on_external_power(const pwr_source_t *s, bool has_battery);
 typedef enum {
     PWR_AUTO_OFF_NONE,  // nothing to show
     PWR_AUTO_OFF_WARN,  // show the countdown (left_ms)
-    PWR_AUTO_OFF_NOW,   // turn off now (reason "no phone")
+    PWR_AUTO_OFF_NOW,   // turn off now (reason "not in use")
 } pwr_auto_off_t;
 
-// Anything that keeps the board on. The board counts as idle only on battery
-// with no BLE connection, no survey, no pairing window, no update and no
-// records held for a phone (or held longer than the hold limit).
+// Anything that keeps the board on. The board counts as idle on battery with
+// no survey, no pairing window, no update and no records held for a phone (or
+// held longer than the hold limit). A connected phone alone does not keep it
+// on: an app left in the background holds the link but sends nothing. The
+// idle time restarts when a phone sends a command, when a connection ends and
+// on a button press, so the board turns off the timeout after the last of
+// those.
 typedef struct {
     bool on_external_power;
     bool connected;  // any BLE connection, idle or not
+    // link_mono_ms() of the phone's last command other than AckRecords (a
+    // Hello on every connection counts), 0 if none since boot.
+    uint64_t phone_used_ms;
     bool surveying;
     bool pairing_window;
     bool ota;
@@ -107,6 +114,7 @@ typedef struct {
 typedef struct {
     uint64_t idle_since_ms;
     bool started;
+    bool connected;          // connected was true on the last tick
     bool holding;            // holding_records was true on the last tick
     uint64_t hold_since_ms;  // when it became true
 } pwr_auto_off_state_t;

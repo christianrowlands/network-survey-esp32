@@ -302,7 +302,7 @@ static void test_status_screens(void)
     CHECK(has(&v, "NS Scout"));
     CHECK(has(&v, "Firmware 1.5.0"));
     CHECK(has(&v, "Turned off last time:"));
-    CHECK(has(&v, "no phone for 30 min"));
+    CHECK(has(&v, "not used for 30 min"));
     CHECK(has(&v, "You can let go"));
     dm_input_t in = scenario_input(scenario("starting"));
     in.last_off_reason = DM_OFF_BATTERY;

@@ -119,7 +119,7 @@ void test_power_screens(void)
 
     v = build_id("turning_off");
     CHECK(has(&v, "Turning off"));
-    CHECK(has(&v, "No phone for 30 min."));
+    CHECK(has(&v, "Not used for 30 min."));
     CHECK(has(&v, "Hold " DM_SYM_POWER " for 2 s to"));
     CHECK(has(&v, "GPS stays powered."));
     CHECK(!has_prefix(&v, DM_SYM_BATTERY_FULL));
@@ -130,13 +130,13 @@ void test_power_screens(void)
     in.off_reason = DM_OFF_MANUAL;
     in.gps_seen = false;
     v = build(&in, DM_PAGE_STATUS);
-    CHECK(!has(&v, "No phone for 30 min."));
+    CHECK(!has(&v, "Not used for 30 min."));
     CHECK(!has(&v, "GPS stays powered."));
     CHECK(has(&v, "turn it on."));
     in.off_reason = DM_OFF_NO_PHONE;
     in.auto_off_min = 120;
     v = build(&in, DM_PAGE_STATUS);
-    CHECK(has(&v, "No phone for 2 h."));
+    CHECK(has(&v, "Not used for 2 h."));
 }
 
 // --- wake, toasts, keep on ---

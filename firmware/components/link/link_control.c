@@ -30,7 +30,8 @@ static const char *TAG = "control";
 #define FIRST_EXT_TAG ns_board_v1_ControlRequest_enter_pairing_mode_tag
 #define LAST_EXT_TAG ns_board_v1_ControlRequest_ota_abort_tag
 
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;  // s_config
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;  // s_config, s_last_command_ms
+static uint64_t s_last_command_ms;
 static ns_board_v1_Configure s_config;
 static bool s_config_applied;
 static ns_board_v1_Role s_role;
@@ -352,6 +353,11 @@ bool link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, siz
         link_sink_ack(conn, &req.command.ack_records);
         return false;
     }
+    // Any other request, even one refused below, shows a phone in use.
+    uint64_t now = link_mono_ms();
+    portENTER_CRITICAL(&s_mux);
+    s_last_command_ms = now;
+    portEXIT_CRITICAL(&s_mux);
     if (cmd == 0) {
         fail(resp, RC_UNSUPPORTED, "unknown command");
         return true;
@@ -388,4 +394,12 @@ bool link_control_handle(uint16_t conn, bool *hello_ok, const uint8_t *data, siz
         break;
     }
     return true;
+}
+
+uint64_t link_last_command_ms(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    uint64_t t = s_last_command_ms;
+    portEXIT_CRITICAL(&s_mux);
+    return t;
 }

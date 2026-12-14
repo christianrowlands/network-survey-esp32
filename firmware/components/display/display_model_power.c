@@ -42,7 +42,7 @@ void dm_build_turning_off(dmb_t *b)
     if (in->off_reason == DM_OFF_NO_PHONE) {
         char span[12];
         dm_fmt_minutes(span, sizeof(span), in->auto_off_min);
-        dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 150, "No phone for %s.", span);
+        dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 150, "Not used for %s.", span);
     } else if (in->off_reason == DM_OFF_BATTERY) {
         dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_CENTER, 0, 150, "Battery empty.");
     }
@@ -204,7 +204,7 @@ static bool auto_off_panel(dmb_t *b)
     char left[12];
     dm_fmt_countdown(left, sizeof(left), in->auto_off_left_ms);
     panel(b, DM_PANEL_AUTO_OFF, 160, DM_RGB_MUTED);
-    line(b, 170, DM_RGB_TEXT, "No phone, so it");
+    line(b, 170, DM_RGB_TEXT, "Not in use, so it");
     dmb_text(b, DM_FONT_14, DM_RGB_TEXT, DM_ALIGN_LEFT, DM_PANEL_LEFT, 186, "turns off in %s.", left);
     line(b, 202, DM_RGB_TEXT, "Press a button");
     line(b, 218, DM_RGB_TEXT, "to keep it on.");

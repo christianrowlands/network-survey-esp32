@@ -105,8 +105,9 @@ above the buttons.
   is held. Connecting, disconnecting and starting or stopping a survey do not
   light it: Android connects only while it needs the Scout, so these happen
   often.
-- **On battery**, after the timeout the screen goes dark and a colored dot at
-  its top end flashes for 100 ms every few seconds (the heartbeat, below).
+- **On battery**, after the timeout the screen goes fully dark; press a
+  button to see the status. An optional heartbeat flash (below, off by
+  default) shows that it is on.
 - **On USB power**, after the timeout the Status page stays on, dimmed to
   `CONFIG_NS_DISPLAY_AMBIENT_BRIGHTNESS` (step 2 of 16; 0 makes it go dark
   instead). It never flashes. Plugging in while dark dims it up; unplugging
@@ -156,8 +157,10 @@ both apps show the Scout's battery.
 
 ### Heartbeat
 
-While the screen is dark on battery a 48 px dot at the top end of the screen
-flashes for 100 ms (a double flash is on 100 ms, off 150 ms, on 100 ms). The
+Off by default: on battery the screen stays fully dark until a button press
+or an event, and a button press shows the status. With
+`CONFIG_NS_DISPLAY_HEARTBEAT=y`, while the screen is dark on battery a 48 px
+dot at the top end of the screen flashes for 100 ms (a double flash is on 100 ms, off 150 ms, on 100 ms). The
 first matching row wins:
 
 | State | Dot | Every |
@@ -172,8 +175,7 @@ first matching row wins:
 At 10 % battery or less the dot turns red and keeps its rhythm. There is no
 flash on USB power (the screen stays dimmed instead), or while off. So no
 flash for 10 s means off or flat. It costs about 0.3 to 2 mA on average
-(estimate). `CONFIG_NS_DISPLAY_HEARTBEAT=n` turns it off;
-`CONFIG_NS_DISPLAY_HEARTBEAT_BRIGHTNESS`, `_ACTIVE_S` and `_IDLE_S` set its
+(estimate). `CONFIG_NS_DISPLAY_HEARTBEAT_BRIGHTNESS`, `_ACTIVE_S` and `_IDLE_S` set its
 brightness and periods.
 
 For power measurements, `CONFIG_NS_DISPLAY_LOG_CURRENT` logs the fuel
@@ -223,10 +225,13 @@ itself after 10 s. It cannot turn off during a firmware update.
 
 It also turns off by itself:
 
-- after 30 minutes on battery with no phone connected, no survey, no pairing
-  window, no update and no button press (`CONFIG_NS_AUTO_OFF_MIN`, 0 turns
-  this off). The screen shows a 60 s countdown first; any button cancels it.
-  A connected phone that is idle keeps it on. When a survey has stopped (the
+- after 30 minutes on battery not in use: no survey, no pairing window, no
+  update, no button press and no command from a phone
+  (`CONFIG_NS_AUTO_OFF_MIN`, 0 turns this off). A connected phone that sends
+  nothing, such as an app left in the background, does not keep it on: the
+  30 minutes count from the phone's last command, or from the disconnect. The
+  screen shows a 60 s countdown first; any button or phone command cancels
+  it, and a connected phone is told the Scout is turning off. When a survey has stopped (the
   phone's Stop, or the phone was away) and records the phone has not
   acknowledged are still stored, the Scout first waits up to 2 hours from the
   stop

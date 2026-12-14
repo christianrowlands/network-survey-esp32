@@ -30,13 +30,16 @@ menu "NS Scout power"
                 Counted only for a hold that starts on a lit screen.
 
         config NS_AUTO_OFF_MIN
-            int "Turn off after this many minutes with no phone (0: never)"
+            int "Turn off after this many minutes not in use (0: never)"
             range 0 1440
             default 30
             help
-                Only on battery, with no BLE connection, no survey, no pairing
-                window, no update and no button press. A warning shows for the
-                last 60 s; any button cancels it.
+                Only on battery, with no survey, no pairing window, no update,
+                no button press and no command from a phone. A connected phone
+                that sends nothing (an app left in the background) does not
+                keep the board on; a phone that disconnects gets the full time
+                to come back. A warning shows for the last 60 s; any button or
+                phone command cancels it.
 
         config NS_AUTO_OFF_HOLD_MIN
             int "Stay on this many minutes for records a phone has not collected"

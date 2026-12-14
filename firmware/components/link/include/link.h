@@ -94,6 +94,12 @@ uint8_t link_buffered_percent(void);
 // none since boot. Any task.
 uint64_t link_last_sent_ms(void);
 
+// link_mono_ms() when a phone last sent a command other than AckRecords (a
+// Hello, a Ping, Start...), 0 if none since boot. The automatic off counts its
+// idle time from it, so a phone that holds the link but sends nothing does not
+// keep the board on. Any task.
+uint64_t link_last_command_ms(void);
+
 // Records sent to the phone since the current (or last) survey started. Any
 // task.
 uint32_t link_records_sent(void);

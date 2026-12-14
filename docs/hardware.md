@@ -193,8 +193,9 @@ None is measured yet; the list at the end says what to measure.
 | Heartbeat, double flash every 5 s | 1.3 to 2.2 mA average |
 
 So a lit screen roughly doubles the idle draw, while the heartbeat adds 0.5
-to 2 % to it. On battery the screen goes dark after 20 s and flashes the
-heartbeat; on USB it stays on, dimmed (`firmware/README.md`, "Screen").
+to 2 % to it. On battery the screen goes dark after 20 s (the heartbeat
+flash is off by default); on USB it stays on, dimmed (`firmware/README.md`,
+"Screen").
 
 The firmware's battery time left divides the remaining charge (gauge percent
 of `CONFIG_NS_BOARD_BATTERY_MAH`, 1100 mAh) by the 5 minute average gauge

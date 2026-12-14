@@ -101,6 +101,7 @@ dm_off_reason_t display_power_update(dm_input_t *in, bool fresh, uint64_t now_ms
     pwr_activity_t act = {
         .on_external_power = external,
         .connected = in->connections > 0,
+        .phone_used_ms = link_last_command_ms(),
         .surveying = in->state == DM_STATE_SURVEYING,
         .pairing_window = in->window_left_ms > 0,
         .ota = in->state == DM_STATE_OTA,
