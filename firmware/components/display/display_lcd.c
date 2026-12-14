@@ -45,6 +45,7 @@ static int64_t s_sleep_cmd_us;  // when the last sleep in or out went out
 static volatile bool s_dma_busy;
 static SemaphoreHandle_t s_dma_done;
 static bool s_ready;  // display_lcd_init has run: the wake screen may bring it up early
+static bool s_panel_up;  // panel_init has run: a retry of display_lcd_init skips it
 
 // A chunk of 40 lines takes under 2 ms at 40 MHz. Far past that, the done
 // interrupt is not coming: give up on the chunk rather than hang the task
@@ -355,16 +356,37 @@ esp_err_t display_lcd_init(void)
         drive_output(CONFIG_NS_DISPLAY_CS_GPIO, 1);
         gpio_hold_dis(CONFIG_NS_DISPLAY_CS_GPIO);
     }
-    ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel");
-
-    lv_init();
-    lv_tick_set_cb(tick_ms);
-    s_disp = lv_display_create(DISPLAY_W, DISPLAY_H);
-    ESP_RETURN_ON_FALSE(s_disp != NULL, ESP_ERR_NO_MEM, TAG, "lv display");
+    // After a failed attempt (no memory for the draw buffers), the next one
+    // goes on from where that one stopped.
+    if (!s_panel_up) {
+        ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel");
+        s_panel_up = true;
+    }
+    if (s_disp == NULL) {
+        lv_init();
+        lv_tick_set_cb(tick_ms);
+        s_disp = lv_display_create(DISPLAY_W, DISPLAY_H);
+        ESP_RETURN_ON_FALSE(s_disp != NULL, ESP_ERR_NO_MEM, TAG, "lv display");
+    }
+    // Two buffers let LVGL draw one chunk while the other is sent. With one,
+    // it waits for each transfer: slower, but the screen still works.
     size_t bytes = DISPLAY_W * BUF_LINES * 2;
     void *b1 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     void *b2 = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    ESP_RETURN_ON_FALSE(b1 != NULL && b2 != NULL, ESP_ERR_NO_MEM, TAG, "draw buffers");
+    if (b1 == NULL) {
+        b1 = b2;
+        b2 = NULL;
+    }
+    if (b1 == NULL) {
+        ESP_LOGE(TAG, "draw buffers: %u B internal free, %u B largest block",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+        return ESP_ERR_NO_MEM;
+    }
+    if (b2 == NULL) {
+        ESP_LOGW(TAG, "one draw buffer: %u B largest block",
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    }
     lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(s_disp, b1, b2, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(s_disp, flush);

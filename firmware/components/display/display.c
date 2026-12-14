@@ -258,6 +258,12 @@ static void task(void *arg)
     }
 }
 
+esp_err_t display_early_init(void)
+{
+    // A wake from soft-off has already done this in power_boot_check.
+    return display_lcd_init();
+}
+
 esp_err_t display_init(void)
 {
     esp_err_t err = display_lcd_init();

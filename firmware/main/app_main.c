@@ -207,8 +207,15 @@ void app_main(void)
     // turn on goes back to sleep here, before any radio starts. The screen
     // says what is happening either way.
     power_boot_check(display_wake_feedback);  // a no-op without a screen
+    // The screen's draw buffers, before the radios break up internal RAM.
+    // Allocated last, they found no block large enough on most boots.
+    esp_err_t early_screen = display_early_init();
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "NS Scout %s on %s (%s)", app->version, board_model_name(), board_chip_name());
+
+    if (early_screen != ESP_OK) {
+        ESP_LOGW(TAG, "screen at boot: %s, trying again later", esp_err_to_name(early_screen));
+    }
 
     init_nvs();
     power_trace_boot();

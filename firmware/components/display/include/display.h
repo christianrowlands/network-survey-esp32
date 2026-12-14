@@ -16,6 +16,12 @@
 
 #if CONFIG_NS_BOARD_HAS_DISPLAY
 
+// Brings up the panel and LVGL with the screen still dark. Call first thing
+// at boot, before the radios break up internal RAM: each of the two draw
+// buffers needs 13.6 KB of contiguous internal DMA memory. display_init uses
+// what this set up, or tries again if it failed.
+esp_err_t display_early_init(void);
+
 // Starts the screen task. Call after the other modules are initialized.
 esp_err_t display_init(void);
 
@@ -35,6 +41,11 @@ void display_on_record(const ns_board_v1_Record *rec);
 void display_survey_started(void);
 
 #else
+
+static inline esp_err_t display_early_init(void)
+{
+    return ESP_OK;
+}
 
 static inline esp_err_t display_init(void)
 {
