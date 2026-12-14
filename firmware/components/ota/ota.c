@@ -7,11 +7,13 @@
 
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/message_buffer.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -205,8 +207,21 @@ static void fail(ns_board_v1_ControlResponse *resp, ns_board_v1_ResultCode code,
 static bool start_worker(void)
 {
     if (s_queue == NULL) {
-        MessageBufferHandle_t queue = xMessageBufferCreate(QUEUE_BYTES);
+        MessageBufferHandle_t queue = NULL;
+#if CONFIG_SPIRAM
+        // FreeRTOS objects come from internal RAM, and a board with a screen
+        // and both radios running (the T-Display C5) has no 18 KB block left
+        // there. Only tasks touch this buffer, never with the cache disabled:
+        // the worker copies each chunk to internal RAM before writing flash.
+        queue = xMessageBufferCreateWithCaps(QUEUE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
         if (queue == NULL) {
+            queue = xMessageBufferCreate(QUEUE_BYTES);
+        }
+        if (queue == NULL) {
+            ESP_LOGE(TAG, "no %u B for the update buffer: %u B internal free, %u B largest block", (unsigned)QUEUE_BYTES,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
             return false;
         }
         // Kept from now on: the host task may hold the pointer.
@@ -214,6 +229,9 @@ static bool start_worker(void)
     }
     if (s_task == NULL && xTaskCreate(ota_task, "ota", TASK_STACK, NULL, TASK_PRIO, &s_task) != pdPASS) {
         s_task = NULL;
+        ESP_LOGE(TAG, "no stack for the update task: %u B internal free, %u B largest block",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         return false;
     }
     return true;
