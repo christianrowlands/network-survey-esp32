@@ -154,6 +154,12 @@ void link_control_fill_status(ns_board_v1_BoardStatus *st)
         st->has_battery_mv = true;
         st->battery_mv = mv;
     }
+    // A fuel gauge's charge (ESP_ERR_NOT_SUPPORTED on boards without one).
+    board_battery_t gauge;
+    if (board_battery_read(&gauge) == ESP_OK && gauge.percent >= 0) {
+        st->has_battery_percent = true;
+        st->battery_percent = (uint32_t)gauge.percent;
+    }
     st->pairing_mode = gatt_server_pairable();
     st->bond_count = (uint32_t)gatt_server_bond_count();
     st->stop_reason = s_stop_reason;
