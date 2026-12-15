@@ -55,13 +55,14 @@ void link_session_hello(uint16_t conn, const ns_board_v1_Hello *hello, bool *hel
         link_sink_session_end(conn);  // no Records on this connection
         return;
     }
-    // Acked delivery is decided by records_ack alone, never by the minor.
+    // Acked delivery is decided by records_ack alone, never by the minor. The
+    // board may decline it (link_sink.c): HelloResult.records_ack says.
     link_sink_session_begin(conn, hello, r);
     if (r->records_ack) {
         r->orphan_max_s = ORPHAN_MAX_S;
     }
     if (gatt_server_link_bonded(conn)) {
-        s_phone.acked = hello->records_ack;
+        s_phone.acked = r->records_ack;  // as agreed, so a declined phone gets the 1.0 rules
         s_phone.window_s = hello->location_window_s;
     }
 }

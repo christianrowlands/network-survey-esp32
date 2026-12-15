@@ -231,12 +231,13 @@ It also turns off by itself:
   nothing, such as an app left in the background, does not keep it on: the
   30 minutes count from the phone's last command, or from the disconnect. The
   screen shows a 60 s countdown first; any button or phone command cancels
-  it, and a connected phone is told the Scout is turning off. When a survey has stopped (the
-  phone's Stop, or the phone was away) and records the phone has not
-  acknowledged are still stored, the Scout first waits up to 2 hours from the
-  stop
-  (`CONFIG_NS_AUTO_OFF_HOLD_MIN`), advertising, so the phone can collect them
-  (apps with acked delivery only; `docs/protocol.md` section 5).
+  it, and a connected phone is told the Scout is turning off. When a survey
+  has stopped (the phone's Stop, or the phone was away) and records the
+  phone has not acknowledged are still stored, the Scout first waits up to
+  2 hours from the stop (`CONFIG_NS_AUTO_OFF_HOLD_MIN`), advertising, so the
+  phone can collect them (apps with acked delivery only; `docs/protocol.md`
+  section 5). Boards without PSRAM decline acked delivery, so this never
+  applies to them.
 - when the battery reaches 5 % (`CONFIG_NS_POWER_CRITICAL_PERCENT`) or drops
   below 3.40 V, twice in a row, on battery. This protects the cell from deep
   discharge while it sits switched off.

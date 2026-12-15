@@ -36,6 +36,11 @@ static uint32_t s_unfit;  // could not be encoded or trimmed: dropped with no rs
 static volatile uint16_t s_fit_payload = DEFAULT_FIT_MTU - LINK_ATT_HEADER;
 static volatile bool s_no_evict;      // orphan policy: drop rather than overwrite
 static volatile bool s_storage_full;  // a record was dropped for s_no_evict
+// Acked delivery is offered only with the record ring in PSRAM. The 24 KiB
+// internal ring (C3, C6, S3 without PSRAM) holds seconds of a survey, and
+// the acked rules stop a survey when it fills: such a board answers Hello
+// without records_ack and keeps the protocol 1.0 behavior.
+static bool s_acked_offered;
 
 // Records delivered to the phone, for the screen (64-bit, so under a lock).
 static portMUX_TYPE s_sent_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -132,9 +137,12 @@ void link_sink_set_fit(uint16_t mtu, size_t records_payload)
 void link_sink_session_begin(uint16_t conn, const ns_board_v1_Hello *hello, ns_board_v1_HelloResult *result)
 {
     link_resume_t res;
+    bool acked = hello->records_ack && s_acked_offered;
+    if (hello->records_ack && !acked) {
+        ESP_LOGI(TAG, "acked Records declined on %u: the record ring is in internal RAM", (unsigned)conn);
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    link_stream_begin(&s_stream, conn, hello->records_ack, hello->stream_id, hello->resume_from_rseq,
-                      link_mono_ms(), &res);
+    link_stream_begin(&s_stream, conn, acked, hello->stream_id, hello->resume_from_rseq, link_mono_ms(), &res);
     uint32_t id = link_stream_id(&s_stream);
     xSemaphoreGive(s_lock);
     // Walk to the resume point in steps, letting producers in between (an
@@ -145,7 +153,7 @@ void link_sink_session_begin(uint16_t conn, const ns_board_v1_Hello *hello, ns_b
         done = link_stream_seek(&s_stream, LINK_STREAM_SEEK_STEPS);
         xSemaphoreGive(s_lock);
     } while (!done);
-    if (!hello->records_ack) {
+    if (!acked) {
         return;
     }
     result->records_ack = true;
@@ -384,6 +392,7 @@ esp_err_t link_sink_init(void)
         return ESP_ERR_NO_MEM;
     }
     link_ring_init(&s_ring, rec_buf, rec_size);
+    s_acked_offered = rec_psram;
     link_stream_init(&s_stream, &s_ring, stream_random, refit);
     link_sink_raw_init(raw_buf, raw_size);
     ESP_LOGI(TAG, "record ring %u KiB (%s), raw ring %u KiB", (unsigned)(rec_size / 1024),

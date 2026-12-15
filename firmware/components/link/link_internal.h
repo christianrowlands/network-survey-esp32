@@ -77,7 +77,8 @@ void link_clock_set_unix(uint64_t unix_ms);  // link_clock.c
 void link_sink_set_fit(uint16_t mtu, size_t records_payload);
 
 // A compatible Hello on conn starts its Records session (link_stream.h).
-// With Hello.records_ack, fills HelloResult fields 6 and 8 to 11.
+// With Hello.records_ack and the record ring in PSRAM, fills HelloResult
+// fields 6 and 8 to 11; otherwise the connection works as in protocol 1.0.
 void link_sink_session_begin(uint16_t conn, const ns_board_v1_Hello *hello, ns_board_v1_HelloResult *result);
 
 // conn disconnected.

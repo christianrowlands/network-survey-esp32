@@ -338,7 +338,8 @@ below and returns to idle (it does not restart). "The phone left" means the
 last bonded phone disconnected. The board takes the rule from the last bonded
 phone that completed a compatible `Hello`:
 
-- **That phone did not use acked delivery, or sent `location_window_s` 0:**
+- **That phone did not use acked delivery (it did not ask, or the board
+  declined), or sent `location_window_s` 0:**
   5 minutes after the phone left (`STOP_REASON_ORPHAN_TIMEOUT`). This is the
   1.0 rule.
 - **Otherwise,** the first of:
@@ -449,7 +450,7 @@ Response: `RESULT_CODE_OK` when the majors match, else
 | 3 | `compatible` | bool | Majors match. |
 | 4 | `firmware_version` | string | Board firmware version, semantic versioning. |
 | 5 | `ota_image_confirmed` | bool | True on the first Hello after a firmware update: the new image is confirmed (section 10). |
-| 6 | `records_ack` | bool | 1.1: acked delivery is on for this connection. False from a 1.0 board, or when the phone did not ask. |
+| 6 | `records_ack` | bool | 1.1: acked delivery is on for this connection. False from a 1.0 board, from a board that declines it (its record ring is not in PSRAM), or when the phone did not ask. |
 | 7 | | | Reserved for protocol 1.2 (Records codec of the backlog). |
 | 8 | `stream_id` | fixed32 | 1.1: the board's current record stream. |
 | 9 | `resume_rseq` | uint32 | 1.1: the first `rseq` the board will send as backlog on this connection. |
@@ -656,6 +657,12 @@ connection until it ends or the phone sends another `Hello`. Otherwise the
 connection works exactly as in 1.0: records leave the ring when sent, oldest
 first, without `first_rseq`. A 1.0 board ignores the new `Hello` fields and
 answers without `records_ack`, so a 1.1 app falls back on its own.
+
+A 1.1 board declines acked delivery the same way when its record ring is not
+in PSRAM (boards without PSRAM, such as the C3, the C6 and an S3 without it).
+That 24 KiB ring holds only seconds of a survey, and under the acked rules a
+full ring stops the survey (section 5), where the 1.0 rules keep it running
+and drop the oldest records.
 
 **Record stream and `rseq`.**
 
