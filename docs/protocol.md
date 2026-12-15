@@ -343,8 +343,11 @@ phone that completed a compatible `Hello`:
   1.0 rule.
 - **Otherwise,** the first of:
   - **Location window** (`STOP_REASON_LOCATION_WINDOW`): the oldest stored
-    record the phone has not acknowledged is `location_window_s` old. The
-    phone can no longer place older records with its own location history.
+    record of the current survey that the phone has not acknowledged is
+    `location_window_s` old. The phone can no longer place older records
+    with its own location history. Records held from an earlier survey
+    (kept after a stop, see below) do not count: they still go to the phone,
+    but they do not stop the new survey.
     A board with a GPS receiver (`BoardInfo.gps_present`) skips this rule,
     since its records come with its own fixes.
   - **Storage full** (`STOP_REASON_STORAGE_FULL`): the next record would

@@ -40,6 +40,7 @@ static void fix_cursors(link_stream_t *s)
     link_ring_cursor_fix(s->ring, &s->bl);
     link_ring_cursor_fix(s->ring, &s->live);
     link_ring_cursor_fix(s->ring, &s->lstart);
+    link_ring_cursor_fix(s->ring, &s->survey);
 }
 
 // Where the backlog stands: records below it were sent on this session, or
@@ -67,6 +68,7 @@ static void restart_stream(link_stream_t *s, uint64_t now_ms)
     link_ring_cursor_tail(r, &s->live);
     s->lstart = s->live;
     s->live_since_ms = now_ms;
+    s->survey = s->live;  // the old records are gone: all stored ones are new
 }
 
 link_store_t link_stream_store(link_stream_t *s, uint8_t tag, const uint8_t *rec, size_t len, bool no_evict,

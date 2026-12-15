@@ -275,6 +275,9 @@ static void on_start(ns_board_v1_ControlResponse *resp)
     s_state = ns_board_v1_BoardState_BOARD_STATE_SURVEYING;
     s_stop_reason = ns_board_v1_StopReason_STOP_REASON_NONE;
     link_sink_reset_sent();
+    // Records held from an earlier survey stay stored and keep flowing, but
+    // the location window measures this survey's records only.
+    link_sink_survey_started();
     resp->result = RC_OK;
     ESP_LOGI(TAG, "survey started");
 }

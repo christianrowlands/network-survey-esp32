@@ -66,6 +66,11 @@ typedef struct {
     link_ring_cursor_t lstart;  // at live_start, for the unsent byte count
     uint64_t live_since_ms;     // when the oldest unsent live record was stored
 
+    // The current survey: its first record (link_stream_survey_started).
+    // Records below it are held from an earlier survey.
+    bool survey_on;
+    link_ring_cursor_t survey;
+
     // The built Records frame not yet handed to the BLE stack.
     bool pend;
     bool pend_acked;  // built for acked delivery: its records are still stored
@@ -157,6 +162,27 @@ size_t link_stream_unsent_bytes(link_stream_t *s);
 
 // Nothing stored is waiting to be sent on the session.
 bool link_stream_all_sent(link_stream_t *s);
+
+// A survey started: records stored from now on belong to it. Records held
+// from an earlier survey stay stored and are sent as before.
+static inline void link_stream_survey_started(link_stream_t *s)
+{
+    link_ring_cursor_head(s->ring, &s->survey);
+    s->survey_on = true;
+}
+
+// The oldest stored record of the current survey (any stored record before
+// the first link_stream_survey_started). False when none is stored.
+static inline bool link_stream_survey_oldest(link_stream_t *s, link_ring_cursor_t *out)
+{
+    if (s->survey_on) {
+        link_ring_cursor_fix(s->ring, &s->survey);  // freed or evicted: the oldest
+        *out = s->survey;
+    } else {
+        link_ring_cursor_tail(s->ring, out);
+    }
+    return out->rseq < link_ring_next_rseq(s->ring);
+}
 
 #ifdef __cplusplus
 }

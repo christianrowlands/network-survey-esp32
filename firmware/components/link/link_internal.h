@@ -118,7 +118,12 @@ uint32_t link_sink_stored_records(void);
 void link_sink_set_no_evict(bool on);
 bool link_sink_take_storage_full(void);
 
-// Age of the oldest stored record from its board_time_ms, -1 if none.
+// A survey started (Start): the location window measures from here.
+void link_sink_survey_started(void);
+
+// Age of the oldest stored record of the current survey from its
+// board_time_ms, -1 if none (records held from an earlier survey do not
+// count: link_stream_survey_oldest).
 int64_t link_sink_oldest_age_ms(void);
 
 // Ring fill and drop counters, stream numbers and backlog for BoardStatus.

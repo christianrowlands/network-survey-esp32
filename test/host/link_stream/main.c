@@ -121,6 +121,7 @@ int main(int argc, char **argv)
     test_stream();
     test_sim();
     test_orphan();
+    test_survey();
     if (g_failures) {
         printf("FAILED: %d of %d checks\n", g_failures, g_checks);
         return 1;

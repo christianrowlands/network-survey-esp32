@@ -252,15 +252,24 @@ bool link_sink_take_storage_full(void)
     return full;
 }
 
+void link_sink_survey_started(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    link_stream_survey_started(&s_stream);
+    xSemaphoreGive(s_lock);
+}
+
 int64_t link_sink_oldest_age_ms(void)
 {
     static uint8_t copy[LINK_FRAME_MAX];  // link task only
     static ns_board_v1_Record rec;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     link_ring_cursor_t c;
-    link_ring_cursor_tail(&s_ring, &c);
     uint8_t tag = 0;
-    size_t len = link_ring_cursor_read(&s_ring, &c, copy, sizeof(copy), &tag);
+    size_t len = 0;
+    if (link_stream_survey_oldest(&s_stream, &c)) {  // this survey's records only
+        len = link_ring_cursor_read(&s_ring, &c, copy, sizeof(copy), &tag);
+    }
     xSemaphoreGive(s_lock);
     pb_istream_t is = pb_istream_from_buffer(copy, len);
     if (len == 0 || !pb_decode(&is, ns_board_v1_Record_fields, &rec)) {
