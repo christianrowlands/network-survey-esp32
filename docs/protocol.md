@@ -1114,7 +1114,7 @@ With the data bit of `raw_type_mask`, data frames add their MAC and LLC/SNAP
 headers (addresses and ethertype), never payload and never EAPOL (see "Data
 frames"). Raw capture is off by default and covers management frames only
 unless `raw_type_mask` asks for control or data frames; keep the snaplen low.
-Apps should warn before turning it on and mark files that contain raw frames.
+Apps should save raw frames only to local files and mark the files that contain them.
 
 ## 10. Firmware update (OTA)
 
